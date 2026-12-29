@@ -6,7 +6,7 @@
 class_name GameData
 extends Node
 
-const VERSION: String = "0.7.0"
+const VERSION: String = "0.7.5"
 
 # --- KAYNAKLAR (12 TÜR) ---
 
@@ -25,15 +25,34 @@ const RESOURCES: Dictionary = {
 	"metal":          {"id":11, "code":"M", "name":"Metal"},
 }
 
-# Başlangıç HQ kaynak stoğu (oyuncunun ilk binaları kurabilmesi için)
+# Başlangıç HQ kaynak stoğu (ilk binaları kurmaya yetecek kadar, sınırsız değil)
 const STARTING_RESOURCES: Dictionary = {
-	"stone": 12,
-	"metal": 8,
+	"stone": 14,
+	"metal": 10,
 	"iron":  4,
 	"power": 4,
 }
 
-# --- ORİJİNAL ROBOTLAR (4 TÜR — TEMEL SÜRÜM) ---
+# Bina menüsü sekmeleri (orijinal oyundaki kategori düzeni)
+const BUILDING_TABS: Array[Dictionary] = [
+	{
+		"id": "resources",
+		"title": "Kaynaklar",
+		"keys": ["stone_mine", "iron_mine", "water_mine", "power_mine", "yellow_crystal_mine"],
+	},
+	{
+		"id": "factories",
+		"title": "Fabrikalar",
+		"keys": ["fuel_station", "crystal_station", "energy_station", "titanium_station", "metal_factory", "asphalt_station", "uranium_station"],
+	},
+	{
+		"id": "other",
+		"title": "Diğer",
+		"keys": ["storage", "research_lab"],
+	},
+]
+
+# --- ORİJİNAL ROBOTLAR (TEMEL SÜRÜM) ---
 
 const ROBOTS: Dictionary = {
 	"build": {
@@ -43,6 +62,14 @@ const ROBOTS: Dictionary = {
 		"cost":{"metal":2, "power":1},
 		"role":"construct",
 		"sprite":"res://assets/sprites/units/build.png"
+	},
+	"miner": {
+		"code":"K", "name":"Mining Robot",
+		"speed":1.1, "capacity":1, "cycle_ticks":25,
+		"build_time":20, "unlock_level":1,
+		"cost":{"metal":2, "power":1},
+		"role":"mine",
+		"sprite":"res://assets/sprites/units/miner.png"
 	},
 	"transporter": {
 		"code":"B", "name":"Transporter",

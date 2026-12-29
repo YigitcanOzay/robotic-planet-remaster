@@ -12,13 +12,14 @@ signal game_speed_changed(multiplier: float)
 signal player_won
 signal player_lost
 
-@export var map_width:  int = 56
-@export var map_height: int = 56
-@export var map_seed:   int = 0
+@export var map_width:     int = 56
+@export var map_height:    int = 56
+@export var map_seed:      int = 0
+@export var current_level: int = 1
 
-var map_system:       MapSystem        = null
-var building_manager: BuildingManager  = null
-var unit_manager:     UnitManager      = null
+var map_system:       MapSystem       = null
+var building_manager: BuildingManager = null
+var unit_manager:     UnitManager     = null
 
 enum GameState { LOADING, PLAYING, PAUSED, WON, LOST }
 var state: GameState = GameState.LOADING
@@ -54,46 +55,61 @@ func _find_systems() -> void:
 func _init_map() -> void:
 	if map_system == null: return
 	map_system.initialize(map_width, map_height, map_seed)
-	building_manager.place_building("hq", Vector2i(5, 5), 0)
-	building_manager.place_building("hq", Vector2i(map_width-6, map_height-6), 1)
 
-	# Başlangıç kaynak stoğu (oyuncu ve AI)
+	# Başlangıç üs bölgesini temiz düz çimen yap (engeller başlangıcı boğmasın)
+	for x in range(4, 13):
+		for y in range(3, 11):
+			map_system.set_tile(Vector2i(x, y), MapSystem.TileType.GRASS)
+
+	# AI HQ alanını temizle
+	var ai_hq_pos = Vector2i(map_width - 6, map_height - 6)
+	map_system.set_tile(ai_hq_pos, MapSystem.TileType.GRASS)
+
+	# HQ'ları yerleştir
+	building_manager.place_building("hq", Vector2i(5, 5), 0)
+	building_manager.place_building("hq", ai_hq_pos, 1)
+
+	# Başlangıç kaynak stoğu (HQ'da)
 	building_manager.init_starting_resources(0, GameData.STARTING_RESOURCES)
 	building_manager.init_starting_resources(1, GameData.STARTING_RESOURCES)
 
-	# Başlangıç binaları (ekonomi testi):
-	# Madenler girdisiz üretir → robot Storage'a taşır (en net görünür akış)
-	_place_starter("iron_mine",  Vector2i(8, 5))
-	_place_starter("stone_mine", Vector2i(8, 8))
-	_place_starter("storage",    Vector2i(11, 6))
+	# Kesintisiz ana yol omurgası (HQ'dan başlayarak hiçbir bina tarafından bölünmez)
+	_lay_road_line(Vector2i(6, 5), Vector2i(11, 5))   # HQ doğu ana yol
+	_lay_road_line(Vector2i(8, 5), Vector2i(8, 9))    # güney kolu
 
-	# Yol ağı: HQ ve başlangıç binalarını birbirine bağla (yol şartı aktif)
-	_lay_road_line(Vector2i(5, 5),  Vector2i(8, 5))   # HQ → iron_mine
-	_lay_road_line(Vector2i(8, 5),  Vector2i(8, 8))   # iron_mine → stone_mine
-	_lay_road_line(Vector2i(8, 6),  Vector2i(11, 6))  # ara yol → storage
-	_lay_road_line(Vector2i(8, 5),  Vector2i(8, 6))   # dikey bağlantı parçası
+	# Başlangıç doğal kaynak yatakları (oyuncunun maden döngüsünü hemen görmesi ve genişlemesi için)
+	map_system.set_deposit(Vector2i(6, 3), "stone")
+	map_system.set_deposit(Vector2i(7, 3), "stone")
+	map_system.set_deposit(Vector2i(10, 3), "iron")
+	map_system.set_deposit(Vector2i(11, 3), "iron")
+	map_system.set_deposit(Vector2i(6, 9), "power")
+	map_system.set_deposit(Vector2i(6, 10), "power")
+	map_system.set_deposit(Vector2i(12, 8), "water")
+	map_system.set_deposit(Vector2i(12, 9), "water")
+	map_system.set_deposit(Vector2i(13, 8), "water")
+	map_system.set_deposit(Vector2i(13, 9), "water")
 
-	# Kamera sinirlarini harita boyutuna gore ayarla
+	# Başlangıç binaları (yolun hemen KENARINDA — yolu asla kesmez!)
+	_place_starter("stone_mine", Vector2i(7, 4))   # (7,5) yoluna bitişik, taş yatağının yanında
+	_place_starter("iron_mine",  Vector2i(10, 4))  # (10,5) yoluna bitişik, demir yatağının yanında
+	_place_starter("storage",    Vector2i(11, 6))  # (11,5) yoluna bitişik
+
+	# Kamera sınırlarını harita boyutuna göre ayarla
 	var cam = get_node_or_null("Camera2D")
 	if cam and cam.has_method("set_map_bounds"):
 		cam.set_map_bounds(map_width * MapSystem.TILE_SIZE, map_height * MapSystem.TILE_SIZE)
 
 	# Kamerayı başlangıç üssüne getir
 	if cam:
-		cam.position = map_system.grid_to_world(Vector2i(9, 7))
+		cam.position = map_system.grid_to_world(Vector2i(8, 7))
 
 func _place_starter(key: String, pos: Vector2i) -> void:
-	# Tile'ı garanti grass yap (rastgele forest/rock olmasın)
 	map_system.set_tile(pos, MapSystem.TileType.GRASS)
-	# Test binaları anında tamamlanmış olsun (inşaat beklemesin)
-	var b = building_manager.place_building(key, pos, 0)
+	var b = building_manager.place_building(key, pos, 0, false)
 	if b != null:
 		b.complete_construction()
 
 func _lay_road_line(from: Vector2i, to: Vector2i) -> void:
-	"""İki nokta arasına düz (yatay ya da dikey) yol döşer. Bina tile'larının
-	üzerine yazmaz — bina varsa o kare atlanır, robot binaya zaten pathfinding
-	istisnasıyla ulaşabiliyor."""
 	if from.x == to.x:
 		var y0 = min(from.y, to.y)
 		var y1 = max(from.y, to.y)
@@ -108,18 +124,19 @@ func _lay_road_line(from: Vector2i, to: Vector2i) -> void:
 		push_warning("_lay_road_line: sadece düz çizgi destekler (from=%s to=%s)" % [from, to])
 
 func _set_road_tile(pos: Vector2i) -> void:
-	if map_system.get_tile(pos) == MapSystem.TileType.BUILDING:
-		return  # bina tile'ının üzerine yol yazma
+	var t = map_system.get_tile(pos)
+	if t == MapSystem.TileType.BUILDING or t == MapSystem.TileType.HQ:
+		return
 	map_system.set_tile(pos, MapSystem.TileType.ROAD)
 
 func _spawn_starters() -> void:
 	if unit_manager == null or map_system == null: return
-	# Robotları madenlerle depo arasına koy
-	var p = map_system.grid_to_world(Vector2i(9, 6))
-	unit_manager.spawn_robot("transporter", p + Vector2(0,  0), 0)
-	unit_manager.spawn_robot("transporter", p + Vector2(32, 0), 0)
-	unit_manager.spawn_robot("transporter", p + Vector2(0, 32), 0)
-	unit_manager.spawn_robot("build",      p + Vector2(32, 32), 0)
+	# Başlangıç robotları Ana Binadan (HQ) çıkar
+	var hq_world = map_system.grid_to_world(Vector2i(5, 5))
+	unit_manager.spawn_robot("transporter", hq_world, 0)
+	unit_manager.spawn_robot("transporter", hq_world, 0)
+	unit_manager.spawn_robot("transporter", hq_world, 0)
+	unit_manager.spawn_robot("build",       hq_world, 0)
 
 # =============================================================================
 func _process(delta: float) -> void:

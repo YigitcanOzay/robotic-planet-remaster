@@ -27,8 +27,20 @@ func zoom_by(factor: float) -> void:
 	zoom = Vector2(new_zoom, new_zoom)
 	_clamp_position()
 
+func _is_modal_open() -> bool:
+	var hud = get_parent().get_node_or_null("HUD")
+	if hud != null and "build_menu_panel" in hud and hud.build_menu_panel != null:
+		return hud.build_menu_panel.visible
+	return false
+
 # =============================================================================
 func _input(event: InputEvent) -> void:
+	if _is_modal_open():
+		_touches.clear()
+		_mouse_dragging = false
+		_last_pinch_dist = -1.0
+		return
+
 	# --- GERÇEK TOUCH (bazı ortamlarda çalışır) ---
 	if event is InputEventScreenTouch:
 		if event.pressed:

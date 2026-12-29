@@ -1,5 +1,5 @@
 # =============================================================================
-# HUD.gd — Üst kaynak sayaçları + alt hız/bina butonları + yerleştirme + yıkım
+# HUD.gd — Üst kaynak barı + sekmeli Bina Menüsü + A→B Yol Aracı + Bilgi Paneli
 # CanvasLayer node'una bağlanır.
 # =============================================================================
 
@@ -17,35 +17,47 @@ var selected_robot: Robot = null
 var info_panel: PanelContainer = null
 var info_label: Label = null
 var demolish_btn: Button = null
-const ROBOT_SELECT_RADIUS: float = 24.0  # px, dünya koordinatında
+const ROBOT_SELECT_RADIUS: float = 26.0
+
+# Bina menüsü (sekmeli modal)
+var build_menu_panel: PanelContainer = null
+var build_menu_grid: GridContainer = null
+var tab_buttons: Dictionary = {}
+var active_tab_id: String = "resources"
 
 # UI referansları
 var resource_label: Label
 var speed_label: Label
 var status_label: Label
+var level_label: Label
 
 # Yerleştirme durumu
-var placing_key: String = ""   # "" ise yerleştirme kapalı
+var placing_key: String = ""
 
-# Yol döşeme modu
+# Yol döşeme modu (A → B, kullanıcı çıkana kadar açık kalır)
 var road_mode: bool = false
-var road_first_point: Vector2i = Vector2i(-1, -1)  # -1,-1 = henüz ilk nokta seçilmedi
+var road_first_point: Vector2i = Vector2i(-1, -1)
 
-# Alt menüde gösterilecek binalar (v0.8.0'da tam kategorili menüye geçilecek)
-const PLACEABLE := ["stone_mine", "iron_mine", "power_mine", "fuel_station", "metal_factory", "storage"]
+# Android'de tek dokunuşun hem ScreenTouch hem MouseButton üretmesini engellemek için
+var _last_touch_ms: int = -1000
 
 # =============================================================================
 func _ready() -> void:
-	game_manager = get_parent()
+	game_manager     = get_parent()
 	building_manager = game_manager.get_node_or_null("BuildingManager")
-	unit_manager = game_manager.get_node_or_null("UnitManager")
-	map_system = game_manager.get_node_or_null("MapSystem")
-	camera = game_manager.get_node_or_null("Camera2D")
+	unit_manager     = game_manager.get_node_or_null("UnitManager")
+	map_system       = game_manager.get_node_or_null("MapSystem")
+	camera           = game_manager.get_node_or_null("Camera2D")
 	_build_ui()
 
 func _process(_delta: float) -> void:
 	_update_resource_label()
 	_update_info_panel()
+
+func _get_current_level() -> int:
+	if game_manager and "current_level" in game_manager:
+		return int(game_manager.current_level)
+	return 1
 
 # =============================================================================
 # UI OLUŞTUR
@@ -71,26 +83,25 @@ func _build_ui() -> void:
 	menu_btn.pressed.connect(_on_menu_pressed)
 	add_child(menu_btn)
 
-	# --- Durum etiketi (yerleştirme / yol / ekonomi bilgisi) ---
+	# --- Durum etiketi ---
 	status_label = Label.new()
 	status_label.position = Vector2(10, 70)
-	status_label.add_theme_font_size_override("font_size", 22)
+	status_label.custom_minimum_size = Vector2(660, 40)
+	status_label.autowrap_mode = TextServer.AUTOWRAP_WORD
+	status_label.add_theme_font_size_override("font_size", 20)
 	status_label.add_theme_color_override("font_color", Color(1, 0.9, 0.3))
 	add_child(status_label)
 
-	# --- Alt panel: hız + zoom butonları ---
+	# --- Alt panel 1. sıra: hız + zoom ---
 	var bottom = HBoxContainer.new()
-	bottom.position = Vector2(10, 1750)
+	bottom.position = Vector2(10, 1748)
 	bottom.add_theme_constant_override("separation", 8)
 	add_child(bottom)
 
-	# Hız butonları
 	_add_button(bottom, "||", func(): game_manager.toggle_pause())
 	_add_button(bottom, "x1", func(): game_manager.set_speed(1.0))
 	_add_button(bottom, "x2", func(): game_manager.set_speed(2.0))
 	_add_button(bottom, "x4", func(): game_manager.set_speed(4.0))
-
-	# Zoom butonları (pinch mouse ile çalışmadığı için yedek kontrol)
 	_add_button(bottom, "Z+", func(): _zoom_camera(1.2))
 	_add_button(bottom, "Z-", func(): _zoom_camera(1.0 / 1.2))
 
@@ -99,41 +110,46 @@ func _build_ui() -> void:
 	speed_label.add_theme_font_size_override("font_size", 22)
 	bottom.add_child(speed_label)
 
-	# Hız değişince etiket güncelle
 	if game_manager.has_signal("game_speed_changed"):
 		game_manager.game_speed_changed.connect(_on_speed_changed)
 
-	# --- Bina butonları (ikinci sıra) ---
-	var build_row = HBoxContainer.new()
-	build_row.position = Vector2(10, 1820)
-	build_row.add_theme_constant_override("separation", 8)
-	add_child(build_row)
+	# --- Alt panel 2. sıra: BİNA MENÜSÜ + YOL + SEÇ ---
+	var action_row = HBoxContainer.new()
+	action_row.position = Vector2(10, 1820)
+	action_row.add_theme_constant_override("separation", 12)
+	add_child(action_row)
 
-	for key in PLACEABLE:
-		var data = GameData.get_building(key)
-		var label_text = data.get("code", "?")
-		_add_build_button(build_row, label_text, key)
+	var build_menu_btn = Button.new()
+	build_menu_btn.text = "BİNA KUR"
+	build_menu_btn.custom_minimum_size = Vector2(200, 74)
+	build_menu_btn.add_theme_font_size_override("font_size", 24)
+	build_menu_btn.pressed.connect(_toggle_build_menu)
+	action_row.add_child(build_menu_btn)
 
-	# Yol döşeme butonu
 	var road_btn = Button.new()
 	road_btn.text = "YOL"
-	road_btn.custom_minimum_size = Vector2(90, 70)
+	road_btn.custom_minimum_size = Vector2(140, 74)
 	road_btn.add_theme_font_size_override("font_size", 24)
 	road_btn.pressed.connect(_toggle_road_mode)
-	build_row.add_child(road_btn)
+	action_row.add_child(road_btn)
 
-	# Seçim/gezinme modu butonu (yol ve yerleştirmeden vazgeçmek için)
 	var select_btn = Button.new()
 	select_btn.text = "SEÇ"
-	select_btn.custom_minimum_size = Vector2(90, 70)
+	select_btn.custom_minimum_size = Vector2(140, 74)
 	select_btn.add_theme_font_size_override("font_size", 24)
 	select_btn.pressed.connect(_enter_select_mode)
-	build_row.add_child(select_btn)
+	action_row.add_child(select_btn)
 
-	# --- Bilgi paneli (sağ üstte, menü butonunun altında; seçim yokken gizli) ---
+	level_label = Label.new()
+	level_label.text = "  Seviye %d" % _get_current_level()
+	level_label.add_theme_font_size_override("font_size", 22)
+	level_label.add_theme_color_override("font_color", Color(0.75, 0.85, 1.0))
+	action_row.add_child(level_label)
+
+	# --- Bilgi paneli (sağ üstte, menü butonunun altında) ---
 	info_panel = PanelContainer.new()
-	info_panel.position = Vector2(680, 75)
-	info_panel.custom_minimum_size = Vector2(390, 220)
+	info_panel.position = Vector2(670, 75)
+	info_panel.custom_minimum_size = Vector2(400, 220)
 	info_panel.visible = false
 	add_child(info_panel)
 
@@ -153,7 +169,7 @@ func _build_ui() -> void:
 
 	info_label = Label.new()
 	info_label.text = ""
-	info_label.add_theme_font_size_override("font_size", 20)
+	info_label.add_theme_font_size_override("font_size", 19)
 	info_label.autowrap_mode = TextServer.AUTOWRAP_WORD
 	panel_vbox.add_child(info_label)
 
@@ -164,6 +180,165 @@ func _build_ui() -> void:
 	demolish_btn.visible = false
 	demolish_btn.pressed.connect(_on_demolish_pressed)
 	panel_vbox.add_child(demolish_btn)
+
+	# --- Sekmeli Bina Menüsü (Modal) ---
+	_build_construction_menu()
+
+func _build_construction_menu() -> void:
+	build_menu_panel = PanelContainer.new()
+	build_menu_panel.position = Vector2(40, 200)
+	build_menu_panel.custom_minimum_size = Vector2(1000, 1420)
+	build_menu_panel.visible = false
+	add_child(build_menu_panel)
+
+	var root_vbox = VBoxContainer.new()
+	root_vbox.add_theme_constant_override("separation", 14)
+	build_menu_panel.add_child(root_vbox)
+
+	# Üst başlık + kapat
+	var header = HBoxContainer.new()
+	header.add_theme_constant_override("separation", 12)
+	root_vbox.add_child(header)
+
+	var title = Label.new()
+	title.text = "İNŞA EDİLECEK BİNAYI SEÇ (Seviye %d)" % _get_current_level()
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	title.add_theme_font_size_override("font_size", 26)
+	header.add_child(title)
+
+	var close_menu_btn = Button.new()
+	close_menu_btn.text = "X Kapat"
+	close_menu_btn.custom_minimum_size = Vector2(140, 56)
+	close_menu_btn.add_theme_font_size_override("font_size", 22)
+	close_menu_btn.pressed.connect(func():
+		build_menu_panel.visible = false
+		get_viewport().gui_release_focus()
+	)
+	header.add_child(close_menu_btn)
+
+	# Sekme butonları (Kaynaklar | Fabrikalar | Diğer)
+	var tabs_hbox = HBoxContainer.new()
+	tabs_hbox.add_theme_constant_override("separation", 10)
+	root_vbox.add_child(tabs_hbox)
+
+	for tab in GameData.BUILDING_TABS:
+		var tab_id: String = tab["id"]
+		var tab_btn = Button.new()
+		tab_btn.text = tab["title"]
+		tab_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		tab_btn.custom_minimum_size = Vector2(0, 62)
+		tab_btn.add_theme_font_size_override("font_size", 24)
+		tab_btn.pressed.connect(func(): _select_build_tab(tab_id))
+		tabs_hbox.add_child(tab_btn)
+		tab_buttons[tab_id] = tab_btn
+
+	# Kartların listelendiği scroll + grid alanı
+	var scroll = ScrollContainer.new()
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.custom_minimum_size = Vector2(960, 1200)
+	root_vbox.add_child(scroll)
+
+	build_menu_grid = GridContainer.new()
+	build_menu_grid.columns = 2
+	build_menu_grid.add_theme_constant_override("h_separation", 14)
+	build_menu_grid.add_theme_constant_override("v_separation", 14)
+	scroll.add_child(build_menu_grid)
+
+func _toggle_build_menu() -> void:
+	get_viewport().gui_release_focus()
+	if build_menu_panel.visible:
+		build_menu_panel.visible = false
+		return
+	# Açarken yol/yerleştirme modunu kapat
+	road_mode = false
+	road_first_point = Vector2i(-1, -1)
+	if map_system:
+		map_system.set_road_marker(Vector2i(-1, -1))
+	placing_key = ""
+	_select_build_tab(active_tab_id)
+	build_menu_panel.visible = true
+
+func _select_build_tab(tab_id: String) -> void:
+	active_tab_id = tab_id
+	get_viewport().gui_release_focus()
+
+	# Sekme buton vurgusunu güncelle
+	for tid in tab_buttons:
+		var btn: Button = tab_buttons[tid]
+		if tid == tab_id:
+			btn.modulate = Color(1.0, 1.0, 1.0)
+		else:
+			btn.modulate = Color(0.65, 0.65, 0.72)
+
+	# Mevcut kartları temizle
+	for child in build_menu_grid.get_children():
+		child.queue_free()
+
+	var current_lvl: int = _get_current_level()
+	var selected_tab: Dictionary = {}
+	for t in GameData.BUILDING_TABS:
+		if t["id"] == tab_id:
+			selected_tab = t
+			break
+	if selected_tab.is_empty():
+		return
+
+	for key in selected_tab["keys"]:
+		var data: Dictionary = GameData.get_building(key)
+		if data.is_empty():
+			continue
+		_add_building_menu_card(key, data, current_lvl)
+
+func _add_building_menu_card(key: String, data: Dictionary, current_lvl: int) -> void:
+	var unlock_lvl: int = int(data.get("unlock_level", 1))
+	var unlocked: bool = unlock_lvl <= current_lvl
+	var cost: Dictionary = data.get("cost", {})
+	var affordable: bool = true
+	if building_manager != null:
+		affordable = building_manager.can_afford(0, cost)
+
+	var card = Button.new()
+	card.custom_minimum_size = Vector2(465, 165)
+	card.disabled = not unlocked
+	card.alignment = HORIZONTAL_ALIGNMENT_LEFT
+
+	var code: String = data.get("code", "?")
+	var b_name: String = data.get("name", key)
+	var cost_txt: String = GameData.format_cost(cost)
+	var detail_txt: String = ""
+	var produces: String = data.get("produces", "")
+	var inputs: Dictionary = data.get("inputs", {})
+	if not inputs.is_empty():
+		var in_parts: Array = []
+		for k in inputs:
+			in_parts.append(k)
+		detail_txt = "Girdi: %s -> %s" % [", ".join(in_parts), produces]
+	elif produces == "tech":
+		detail_txt = "Teknoloji araştırması"
+	elif produces != "":
+		detail_txt = "Doğal maden: %s" % produces
+	else:
+		detail_txt = "Depolama (%d slot)" % int(data.get("input_slots", 0))
+
+	if not unlocked:
+		card.text = "[%s] %s\nKİLİTLİ — Seviye %d\nMaliyet: %s" % [code, b_name, unlock_lvl, cost_txt]
+		card.modulate = Color(0.55, 0.55, 0.60)
+	elif not affordable:
+		card.text = "[%s] %s\n%s\nMaliyet: %s (Yetersiz)" % [code, b_name, detail_txt, cost_txt]
+		card.modulate = Color(1.0, 0.72, 0.72)
+		card.pressed.connect(func():
+			build_menu_panel.visible = false
+			_start_placing(key)
+		)
+	else:
+		card.text = "[%s] %s\n%s\nMaliyet: %s" % [code, b_name, detail_txt, cost_txt]
+		card.pressed.connect(func():
+			build_menu_panel.visible = false
+			_start_placing(key)
+		)
+
+	card.add_theme_font_size_override("font_size", 20)
+	build_menu_grid.add_child(card)
 
 # =============================================================================
 func _on_menu_pressed() -> void:
@@ -185,32 +360,33 @@ func _add_button(parent: Node, text: String, callback: Callable) -> void:
 	)
 	parent.add_child(b)
 
-func _add_build_button(parent: Node, text: String, key: String) -> void:
-	var b = Button.new()
-	b.text = text
-	b.custom_minimum_size = Vector2(72, 70)
-	b.add_theme_font_size_override("font_size", 24)
-	b.pressed.connect(func(): _start_placing(key))
-	parent.add_child(b)
-
 # =============================================================================
 # YERLEŞTİRME
 # =============================================================================
 
 func _enter_select_mode() -> void:
-	"""Nötr mod: yol ve yerleştirmeyi kapat, sadece harita gezinme + seçim aktif."""
 	placing_key = ""
 	road_mode = false
 	road_first_point = Vector2i(-1, -1)
+	if map_system:
+		map_system.set_road_marker(Vector2i(-1, -1))
+	build_menu_panel.visible = false
 	status_label.text = "Seçim modu: binaya/robota dokun, haritada gez"
 	get_viewport().gui_release_focus()
 
 func _start_placing(key: String) -> void:
-	road_mode = false  # yol modundaysak kapat
+	road_mode = false
 	road_first_point = Vector2i(-1, -1)
+	if map_system:
+		map_system.set_road_marker(Vector2i(-1, -1))
 	var data = GameData.get_building(key)
 	var cost: Dictionary = data.get("cost", {})
 	get_viewport().gui_release_focus()
+
+	if int(data.get("unlock_level", 1)) > _get_current_level():
+		placing_key = ""
+		status_label.text = "%s henüz kilitli (Seviye %d)" % [data.get("name", key), int(data.get("unlock_level", 1))]
+		return
 
 	if building_manager and not building_manager.can_afford(0, cost):
 		placing_key = ""
@@ -221,21 +397,24 @@ func _start_placing(key: String) -> void:
 		return
 
 	placing_key = key
-	status_label.text = "Yerleştir: %s (%s) — haritaya dokun" % [
+	status_label.text = "Yerleştir: %s (%s) — boş çimene dokun (iptal: SEÇ)" % [
 		data.get("name", key), GameData.format_cost(cost)
 	]
 
 # =============================================================================
-# YOL DÖŞEME
+# YOL DÖŞEME (A → B, ana yol ağına bağlı, çıkılana kadar açık kalır)
 # =============================================================================
 
 func _toggle_road_mode() -> void:
 	road_mode = not road_mode
-	placing_key = ""  # yerleştirme modunu kapat
+	placing_key = ""
+	build_menu_panel.visible = false
 	road_first_point = Vector2i(-1, -1)
+	if map_system:
+		map_system.set_road_marker(Vector2i(-1, -1))
 	get_viewport().gui_release_focus()
 	if road_mode:
-		status_label.text = "[YOL] Yol modu: 1. noktaya dokun (kapat: tekrar YOL)"
+		status_label.text = "[YOL] A noktasına dokun (mevcut yola/HQ'ya bağlı olmalı)"
 	else:
 		status_label.text = "Yol modu kapalı"
 
@@ -251,42 +430,60 @@ func _handle_road_tap(screen_pos: Vector2) -> void:
 
 	if road_first_point == Vector2i(-1, -1):
 		road_first_point = grid
-		status_label.text = "[YOL] 1. nokta seçildi %s — 2. noktaya dokun" % str(grid)
-	else:
-		var road_tiles = map_system.find_road_path(road_first_point, grid)
-		if road_tiles.is_empty():
-			status_label.text = "[YOL] Yol bulunamadı (engellerle çevrili), tekrar dene"
-			road_first_point = Vector2i(-1, -1)
-			return
-		var laid = 0
-		for tile in road_tiles:
-			if _lay_road_tile(tile):
-				laid += 1
-		road_mode = false
+		map_system.set_road_marker(grid)
+		status_label.text = "[YOL] A seçildi %s — şimdi B noktasına dokun" % str(grid)
+		return
+
+	# B noktası seçildi → Ana yol ağına bağlı mı kontrol et (A veya B bağlı olmalı)
+	var a_connected: bool = map_system.is_touching_road_or_hq(road_first_point)
+	var b_connected: bool = map_system.is_touching_road_or_hq(grid)
+	if not a_connected and not b_connected:
+		status_label.text = "[YOL] Ana yol ağına bağlı değil! Mevcut yoldan/HQ'dan başla veya oraya bağla."
 		road_first_point = Vector2i(-1, -1)
-		status_label.text = "[YOL] %d tile döşendi, yol modu kapandı" % laid
-		get_viewport().gui_release_focus()
+		map_system.set_road_marker(Vector2i(-1, -1))
+		return
+
+	var road_tiles = map_system.find_road_path(road_first_point, grid)
+	if road_tiles.is_empty():
+		status_label.text = "[YOL] Yol bulunamadı (engellerle çevrili), yeni A noktası seç"
+		road_first_point = Vector2i(-1, -1)
+		map_system.set_road_marker(Vector2i(-1, -1))
+		return
+
+	var laid = 0
+	for tile in road_tiles:
+		if _lay_road_tile(tile):
+			laid += 1
+
+	# Yol döşendi → A noktasını sıfırla ama yol modunu AÇIK bırak (yeni A→B için)
+	road_first_point = Vector2i(-1, -1)
+	map_system.set_road_marker(Vector2i(-1, -1))
+	status_label.text = "[YOL] %d kare döşendi — yeni A noktası seç (çıkış: SEÇ/YOL)" % laid
+	get_viewport().gui_release_focus()
 
 func _lay_road_tile(grid: Vector2i) -> bool:
-	"""Tek bir tile'ı ROAD yapar. Bina/HQ üzerine yazmaz. Döşendiyse true."""
+	"""Tek bir tile'ı ROAD yapar. Bina, HQ veya doğal engel/maden yatağı üzerine yazmaz."""
 	var t = map_system.get_tile(grid)
-	if t == MapSystem.TileType.BUILDING or t == MapSystem.TileType.HQ:
+	if t in [MapSystem.TileType.BUILDING, MapSystem.TileType.HQ, MapSystem.TileType.WATER, MapSystem.TileType.FOREST, MapSystem.TileType.ROCK]:
+		return false
+	if map_system.deposit_grid[grid.x][grid.y] != "":
+		return false
+	if t == MapSystem.TileType.ROAD:
 		return false
 	map_system.set_tile(grid, MapSystem.TileType.ROAD)
 	return true
 
 # =============================================================================
-# INPUT YÖNLENDİRME
+# INPUT YÖNLENDİRME (Android çift dokunuş korumalı)
 # =============================================================================
 
 func _is_point_on_ui(screen_pos: Vector2) -> bool:
-	# Alt kontrol barları (hız/zoom/bina/yol/seç butonları)
+	if build_menu_panel != null and build_menu_panel.visible:
+		return true
 	if screen_pos.y >= 1740.0:
 		return true
-	# Üst bar (kaynak sayacı + menü butonu)
 	if screen_pos.y <= 68.0:
 		return true
-	# Açık bilgi paneli
 	if info_panel != null and info_panel.visible:
 		if info_panel.get_global_rect().has_point(screen_pos):
 			return true
@@ -295,17 +492,21 @@ func _is_point_on_ui(screen_pos: Vector2) -> bool:
 func _input(event: InputEvent) -> void:
 	var touch_pos := Vector2.ZERO
 	var is_tap := false
+
 	if event is InputEventScreenTouch and event.pressed:
+		_last_touch_ms = Time.get_ticks_msec()
 		touch_pos = event.position
 		is_tap = true
 	elif event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+		# Android'de tek dokunuş hem ScreenTouch hem emüle MouseButton üretir; 250ms içindeyse atla
+		if Time.get_ticks_msec() - _last_touch_ms < 250:
+			return
 		touch_pos = event.position
 		is_tap = true
 
 	if not is_tap:
 		return
 
-	# Dokunma UI elemanı üzerindeyse haritaya/yerleştirmeye geçirme
 	if _is_point_on_ui(touch_pos):
 		return
 
@@ -328,7 +529,7 @@ func _try_place_at_screen(screen_pos: Vector2) -> void:
 	var grid = map_system.world_to_grid(world)
 
 	if not building_manager.can_place(placing_key, grid):
-		status_label.text = "Buraya kurulamaz, başka yere dokun"
+		status_label.text = "Buraya kurulamaz (orman/engebe/maden yatağı/yol üstü), boş çimene dokun"
 		return
 
 	var data = GameData.get_building(placing_key)
@@ -341,15 +542,18 @@ func _try_place_at_screen(screen_pos: Vector2) -> void:
 
 	var placed = building_manager.place_building(placing_key, grid, 0, true)
 	if placed != null:
-		status_label.text = "Kuruldu: %s (%s)" % [
-			data.get("name", placing_key), GameData.format_cost(cost)
-		]
+		var msg := "Şantiye kuruldu: %s (%s)" % [data.get("name", placing_key), GameData.format_cost(cost)]
+		if not building_manager.is_connected_to_hq(placed):
+			msg += " — Yol bağla!"
+		elif placed.is_mine and not placed.has_nearby_deposit:
+			msg += " (Uyarı: yakında uygun maden yok!)"
+		status_label.text = msg
 		placing_key = ""
 	else:
 		status_label.text = "Kurulum başarısız"
 
 # =============================================================================
-# SEÇİM & YIKIM (bina / robot bilgi paneli)
+# SEÇİM & YIKIM
 # =============================================================================
 
 func _try_select_at_screen(screen_pos: Vector2) -> void:
@@ -357,20 +561,17 @@ func _try_select_at_screen(screen_pos: Vector2) -> void:
 		return
 	var world = camera.position + (screen_pos - get_viewport().get_visible_rect().size * 0.5) / camera.zoom
 
-	# Önce bina var mı diye bak (grid-hizalı)
 	var grid = map_system.world_to_grid(world)
 	var b = map_system.get_building_at(grid)
 	if b != null:
 		_select_building(b)
 		return
 
-	# Bina yoksa en yakın robotu ara (serbest pozisyon)
 	var nearest = _find_nearest_robot(world)
 	if nearest != null:
 		_select_robot(nearest)
 		return
 
-	# Hiçbiri değilse seçimi temizle
 	_clear_selection()
 
 func _find_nearest_robot(world_pos: Vector2) -> Robot:
@@ -445,10 +646,12 @@ func _format_building_info(b: Building) -> String:
 	lines.append("[Bina] %s" % b.building_data.get("name", b.building_key))
 	lines.append("HP: %.0f / %.0f" % [b.hp, b.max_hp])
 	lines.append("Durum: %s" % _building_status_text(b))
+	if not b.is_constructed and not b.all_materials_delivered():
+		lines.append("Malzeme: %s" % b.format_material_progress())
 	if b.produces != "":
 		lines.append("Üretim: %s" % b.produces)
-		lines.append("Verimlilik: %d%%" % int(b.efficiency * 100))
-		lines.append("Çıkış bin: %d / %d dolu" % [b.count_output_filled(), b.max_output_slots])
+		if b.is_constructed:
+			lines.append("Çıkış bin: %d / %d dolu" % [b.count_output_filled(), b.max_output_slots])
 	elif b.max_input_slots > 0:
 		lines.append("Depo bin: %d / %d dolu" % [b.count_input_filled(), b.max_input_slots])
 	if not b.inputs_needed.is_empty():
@@ -470,29 +673,51 @@ func _format_robot_info(r: Robot) -> String:
 		lines.append("Durum: Yol yok, bekliyor")
 	else:
 		lines.append("Durum: %s" % _robot_state_text(r.state))
-	if r.robot_type != "build":
-		if r.has_cargo():
-			lines.append("Taşıyor: %s" % r.get_cargo_type())
-		else:
-			lines.append("Taşıyor: (boş)")
+	if r.has_cargo():
+		lines.append("Taşıyor: %s" % r.get_cargo_type())
+	elif r.robot_type in ["transporter", "heavy_transporter", "miner"]:
+		lines.append("Taşıyor: (boş)")
 	return "\n".join(lines)
 
 func _building_status_text(b: Building) -> String:
-	if b.is_constructed:
-		return "Aktif"
-	if b.construction_started:
-		return "İnşa ediliyor (%d%%)" % int(b.build_progress * 100)
-	return "İşçi bekleniyor"
+	if not b.is_constructed:
+		if building_manager != null and not building_manager.is_connected_to_hq(b):
+			return "Yol bağlantısı bekleniyor"
+		if not b.all_materials_delivered():
+			return "HQ'dan malzeme taşınıyor"
+		if b.construction_started:
+			return "İnşa ediliyor (%d%%)" % int(b.build_progress * 100)
+		return "Build Robot bekleniyor"
+
+	if b.building_key == "hq":
+		return "Ana Üs (Aktif)"
+	if b.is_mine:
+		if building_manager != null and not building_manager.is_connected_to_hq(b):
+			return "Yol bağlantısı yok"
+		if not b.has_nearby_deposit:
+			return "Yakında uygun maden yok (üretim durdu)"
+		if b.assigned_miner == null or not is_instance_valid(b.assigned_miner):
+			return "Madenci robot yolda / bekleniyor"
+		return "Aktif (Madenci çalışıyor)"
+	return "Aktif"
 
 func _robot_state_text(state: int) -> String:
 	match state:
-		Robot.State.IDLE: return "Boşta"
-		Robot.State.MOVING_TO_PICKUP: return "Kaynağa gidiyor"
-		Robot.State.PICKING_UP: return "Kaynak alıyor"
-		Robot.State.MOVING_TO_DROPOFF: return "Teslimata gidiyor"
-		Robot.State.DROPPING_OFF: return "Teslim ediyor"
-		Robot.State.MOVING_TO_CONSTRUCT: return "İnşaat alanına gidiyor"
-		Robot.State.CONSTRUCTING: return "İnşa ediyor"
+		Robot.State.IDLE:                       return "Ana binada bekliyor"
+		Robot.State.RETURNING_TO_HQ:            return "Ana binaya dönüyor"
+		Robot.State.MOVING_TO_PICKUP:           return "Kaynağa gidiyor"
+		Robot.State.PICKING_UP:                 return "Kaynak alıyor"
+		Robot.State.MOVING_TO_DROPOFF:          return "Ana binaya/fabrikaya taşıyor"
+		Robot.State.DROPPING_OFF:               return "Teslim ediyor"
+		Robot.State.MOVING_TO_HQ_FOR_MATERIAL:  return "HQ'dan malzeme almaya gidiyor"
+		Robot.State.MOVING_TO_DELIVER_MATERIAL: return "Şantiyeye malzeme taşıyor"
+		Robot.State.MOVING_TO_CONSTRUCT:        return "Şantiyeye gidiyor"
+		Robot.State.CONSTRUCTING:               return "İnşa ediyor"
+		Robot.State.MOVING_TO_MINE_BUILDING:    return "Maden binasına gidiyor"
+		Robot.State.MOVING_TO_DEPOSIT:          return "Maden yatağına gidiyor"
+		Robot.State.MINING:                     return "Maden kazıyor"
+		Robot.State.RETURNING_TO_MINE_BUILDING: return "Madeni binaya götürüyor"
+		Robot.State.WAITING_IN_MINE:            return "Maden binasında bekliyor"
 		_: return "?"
 
 # =============================================================================
@@ -504,7 +729,7 @@ func _update_resource_label() -> void:
 		return
 	var totals = building_manager.count_resources(0)
 	if totals.is_empty():
-		resource_label.text = "Kaynak yok"
+		resource_label.text = "HQ Stoğu boş"
 		return
 	var parts: Array = []
 	for res_type in GameData.RESOURCES:

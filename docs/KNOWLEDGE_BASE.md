@@ -100,9 +100,16 @@ Fiziksel bin tabanlı ekonomi: Her kaynak birim olarak binaların output/input s
 - **İnşaat Aşamaları:** `Skeleton -> Construction -> Complete`. Worker (`build`) robotu tamir işini de üstlenir.
 - **Yıkım İadesi:** Standart binalar `%33` (`0.33`), özel/ileri binalar (`uranium_station`, `research_lab`) `%20` (`0.20`).
 - **Yol & Yerleştirme:**
-  - Robotlar yalnızca yol ağı (`TrafficNode` / `ROAD`) üzerinde hareket eder.
+  - Robotlar yalnızca yol ağı (`TrafficNode` / `ROAD`) üzerinde hareket eder; yol döşeme aracı A→B iki nokta seçerek engellerin ve binaların etrafından yol çeker.
   - Orijinalde 1 tile içinde 4 sub-tile yapısı ve engel tipleri (`Rocks`, `Craters`, `Existing Buildings`) bulunur.
   - Harita boyutu: Min `32`, Varsayılan `56`, Maks `76`.
+- **Gerçek Oynanış Döngüsü (Ana Bina / Maden Robotu / Taşıyıcı Akışı):**
+  - **Ana Bina (HQ) Merkez Rolü:** Tüm işi biten, boşta kalan veya bağlı olduğu binası yıkılan robotlar yolları kullanarak **Ana Binaya (HQ) dönüp bekler**. HQ aynı zamanda taşıyıcıların kaynak getirdiği ana depo merkezidir.
+  - **Maden Binası & Madenci (Mining) Robot Akışı:**
+    1. Maden binası inşa edildiğinde Ana Binadan (HQ) bir **madenci robot** çıkıp yolları kullanarak çalışacağı maden binasına gider.
+    2. Maden binasının yakın çevresinde uygun doğal maden/kaynak yatağı varsa oraya gidip kazar ve çıkardığı kaynağı **kendi maden binasına depolar**.
+    3. **Transporter robotlar**, yolları kullanarak maden binalarındaki kaynakları **Ana Binaya (HQ)** veya ihtiyacı olan fabrikalara/depolara taşır.
+    4. Maden binası yıkılırsa veya bölgedeki iş biterse madenci robot yolu kullanarak **HQ'ya geri döner**.
 - **Hız Seçenekleri:** `0.0` (Pause), `1.0`, `2.0`, `4.0`.
 - **Denge Referansları (Eski Taslaktan Not):**
   - Oyuncu başı maks. birim: `50`, maks. bina: `30`, varsayılan görüş menzili: `5.0` tile, pathfinding cache: `256`.
