@@ -43,7 +43,7 @@ const TILE_SIZE: float = 32.0
 
 # =============================================================================
 func _ready() -> void:
-	robot_data = GameData.ROBOTS.get(robot_type, {})
+	robot_data = GameData.get_robot(robot_type, true)
 	speed      = robot_data.get("speed", 1.0) * TILE_SIZE * 2.0
 	z_index = 10  # bina ve zeminin üstünde
 	queue_redraw()
@@ -69,18 +69,23 @@ func _draw() -> void:
 		Color.BLACK, 1.5)
 
 	# Taşınan kaynak (üstünde renkli kutu)
-	if cargo != null:
+	if cargo != null and is_instance_valid(cargo):
 		var col = GameData.resource_color(cargo.resource_type)
 		draw_rect(Rect2(-5, -14, 10, 10), col)
 		draw_rect(Rect2(-5, -14, 10, 10), Color.BLACK, false, 1.0)
 
 # =============================================================================
-# HAREKET
+# HAREKET (UnitManager tarafından oyun hızına ölçeklenmiş delta ile çağrılır)
 # =============================================================================
 
-func _physics_process(delta: float) -> void:
+func update(delta: float) -> void:
+	if delta <= 0.0:
+		return
 	match state:
 		State.MOVING_TO_PICKUP, State.MOVING_TO_DROPOFF, State.MOVING_TO_CONSTRUCT:
+			if target_building == null or not is_instance_valid(target_building):
+				_cancel_task()
+				return
 			if is_blocked:
 				_retry_blocked_path(delta)
 			else:
@@ -101,29 +106,46 @@ func _retry_blocked_path(delta: float) -> void:
 		_blocked_retry_timer = 0.0
 		if target_building != null and is_instance_valid(target_building):
 			move_to(target_building.global_position)  # is_blocked'ı günceller
+		else:
+			_cancel_task()
 
 func _move_along_path(delta: float) -> void:
 	if path.is_empty() or path_index >= path.size():
 		_on_arrived()
 		return
-	var target    = path[path_index]
-	var direction = (target - global_position).normalized()
-	var speed_mult = 1.0
+	var target: Vector2 = path[path_index]
+	var to_target: Vector2 = target - global_position
+	var dist: float = to_target.length()
+	var speed_mult := 1.0
 	if map_system != null:
 		speed_mult = map_system.get_speed_multiplier(map_system.world_to_grid(global_position))
-	if global_position.distance_to(target) < 4.0:
+	var step: float = speed * speed_mult * delta
+	if dist <= max(step, 2.0):
 		global_position = target
 		path_index += 1
-		if path_index >= path.size(): _on_arrived()
+		if path_index >= path.size():
+			_on_arrived()
 	else:
-		velocity = direction * speed * speed_mult
-		move_and_slide()
+		global_position += (to_target / dist) * step
 
 func _on_arrived() -> void:
 	velocity = Vector2.ZERO
 	if   state == State.MOVING_TO_PICKUP:    state = State.PICKING_UP
 	elif state == State.MOVING_TO_DROPOFF:   state = State.DROPPING_OFF
 	elif state == State.MOVING_TO_CONSTRUCT: state = State.CONSTRUCTING
+
+func _cancel_task() -> void:
+	if target_building != null and is_instance_valid(target_building):
+		if target_building.assigned_worker == self:
+			target_building.assigned_worker = null
+	target_building  = null
+	target_bin_index = -1
+	path             = PackedVector2Array()
+	path_index       = 0
+	is_blocked       = false
+	construct_elapsed = 0.0
+	velocity         = Vector2.ZERO
+	state            = State.IDLE
 
 func move_to(world_pos: Vector2) -> void:
 	if map_system == null:
@@ -159,10 +181,11 @@ func assign_pickup_task(from_building: Building, bin_index: int) -> void:
 	move_to(from_building.global_position)
 
 func assign_construct_task(building: Building) -> void:
-	"""Worker'a inşaat görevi ata. Sadece robot_type == 'worker' için anlamlıdır."""
-	target_building   = building
-	construct_elapsed  = 0.0
-	state              = State.MOVING_TO_CONSTRUCT
+	"""Build robotuna inşaat görevi ata."""
+	target_building          = building
+	building.assigned_worker = self
+	construct_elapsed        = 0.0
+	state                    = State.MOVING_TO_CONSTRUCT
 	move_to(building.global_position)
 
 func assign_delivery_task(to_building: Building) -> void:
@@ -171,26 +194,36 @@ func assign_delivery_task(to_building: Building) -> void:
 	move_to(to_building.global_position)
 
 func _do_pickup() -> void:
-	if target_building == null:
-		state = State.IDLE
+	if target_building == null or not is_instance_valid(target_building):
+		_cancel_task()
 		return
 	var res = target_building.remove_from_output_bin(target_bin_index)
 	if res == null:
-		state = State.IDLE
+		_cancel_task()
 		emit_signal("task_completed", self)
 		return
 	cargo = res
+	if res.get_parent() != self:
+		if res.get_parent() != null:
+			res.get_parent().remove_child(res)
+		add_child(res)
 	res.visible = false  # robot kendi _draw'unda gösterir, çift görüntü olmasın
 	queue_redraw()
 	emit_signal("resource_picked_up", self, res)
+	target_building  = null
+	target_bin_index = -1
 	state = State.IDLE  # UnitManager yeni görev atar
 
 func _do_dropoff() -> void:
-	if target_building == null or cargo == null:
-		state = State.IDLE
+	if target_building == null or not is_instance_valid(target_building) or cargo == null or not is_instance_valid(cargo):
+		if cargo != null and not is_instance_valid(cargo):
+			cargo = null
+		_cancel_task()
 		return
 	var result = target_building.add_to_input_bin(cargo)
 	if result == -1:
+		target_building  = null
+		target_bin_index = -1
 		state = State.IDLE
 		emit_signal("task_completed", self)
 		return
@@ -203,13 +236,8 @@ func _do_dropoff() -> void:
 	emit_signal("task_completed", self)
 
 func _do_construct(delta: float) -> void:
-	if target_building == null:
-		state = State.IDLE
-		return
-	if not is_instance_valid(target_building):
-		# Bina bir şekilde geçersiz hale geldi (örn. yıkıldı) — kilitlenmeyi önle
-		target_building = null
-		state = State.IDLE
+	if target_building == null or not is_instance_valid(target_building):
+		_cancel_task()
 		return
 	if target_building.is_constructed:
 		_finish_construct()
@@ -220,6 +248,9 @@ func _do_construct(delta: float) -> void:
 	# Bina tamamlandığında bir sonraki frame'de yukarıdaki kontrol bunu yakalar.
 
 func _finish_construct() -> void:
+	if target_building != null and is_instance_valid(target_building):
+		if target_building.assigned_worker == self:
+			target_building.assigned_worker = null
 	target_building = null
 	construct_elapsed = 0.0
 	state = State.IDLE

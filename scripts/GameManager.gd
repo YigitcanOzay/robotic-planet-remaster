@@ -36,7 +36,7 @@ func _ready() -> void:
 	_spawn_starters()
 	state = GameState.PLAYING
 	emit_signal("game_started")
-	print("Robotic Planet Remaster — v0.1.2 başladı")
+	print("Robotic Planet Remaster — v%s başladı" % GameData.VERSION)
 
 func _find_systems() -> void:
 	map_system       = get_node_or_null("MapSystem")
@@ -56,6 +56,10 @@ func _init_map() -> void:
 	map_system.initialize(map_width, map_height, map_seed)
 	building_manager.place_building("hq", Vector2i(5, 5), 0)
 	building_manager.place_building("hq", Vector2i(map_width-6, map_height-6), 1)
+
+	# Başlangıç kaynak stoğu (oyuncu ve AI)
+	building_manager.init_starting_resources(0, GameData.STARTING_RESOURCES)
+	building_manager.init_starting_resources(1, GameData.STARTING_RESOURCES)
 
 	# Başlangıç binaları (ekonomi testi):
 	# Madenler girdisiz üretir → robot Storage'a taşır (en net görünür akış)
@@ -145,10 +149,12 @@ func toggle_pause() -> void:
 		state = GameState.PAUSED
 		speed_multiplier = 0.0
 		emit_signal("game_paused")
+		emit_signal("game_speed_changed", 0.0)
 	elif state == GameState.PAUSED:
 		state = GameState.PLAYING
 		speed_multiplier = SPEED_OPTIONS[speed_index]
 		emit_signal("game_resumed")
+		emit_signal("game_speed_changed", speed_multiplier)
 
 func cycle_speed() -> void:
 	if state == GameState.PAUSED: return
@@ -157,6 +163,16 @@ func cycle_speed() -> void:
 	emit_signal("game_speed_changed", speed_multiplier)
 
 func set_speed(m: float) -> void:
+	if m <= 0.0:
+		if state == GameState.PLAYING:
+			toggle_pause()
+		return
+	var idx := SPEED_OPTIONS.find(m)
+	if idx > 0:
+		speed_index = idx
+	if state == GameState.PAUSED:
+		state = GameState.PLAYING
+		emit_signal("game_resumed")
 	speed_multiplier = m
 	emit_signal("game_speed_changed", m)
 

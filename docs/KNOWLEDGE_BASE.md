@@ -1,0 +1,135 @@
+# Robotic Planet Remaster — Bilgi Havuzu (Knowledge Base)
+
+Bu doküman, projenin tüm doğrulanmış orijinal oyun verilerini, tasarım kararlarını ve gelecek genişletme (remaster) planlarını tek bir kaynakta toplar.
+
+---
+
+## 1. Proje Stratejisi & Temel İlkeler
+- **Öncelik:** Önce orijinal *Robotic Planet* (`com.simusphere.robotic`) oyununun temel mekaniklerini ve içeriğini eksiksiz çalışır hâle getirmek, ardından remaster'a özel eklemeleri (yeni robotlar, yeni mekanikler vb.) üzerine inşa etmek.
+- **Görseller:** Şimdilik kod-çizim basit geometrik şekiller (placeholder) kullanılacak. Yeni görseller kullanıcı tarafından ürettirildikçe `res://assets/` altına eklenip entegre edilecek.
+- **Hedef Platform & Motor:** Godot 4.2.1 (`gl_compatibility`), Android APK (GitHub Actions `.github/workflows/build_apk.yml` üzerinden legacy export).
+
+---
+
+## 2. Kaynaklar (12 Tür — Orijinal)
+Fiziksel bin tabanlı ekonomi: Her kaynak birim olarak binaların output/input slotlarında tutulur ve robotlar tarafından tek tek taşınır.
+
+| ID | Anahtar | Kod | İsim | Rol / İşlev |
+|---|---|---|---|---|
+| 0 | `water` | `W` | Water | Temel girdi / soğutucu |
+| 1 | `stone` | `S` | Stone | Temel inşaat malzemesi |
+| 2 | `crystal` | `C` | Crystal | İleri teknoloji bileşeni |
+| 3 | `power` | `P` | Power | Birimler için tüketilebilir güç paketi |
+| 4 | `iron` | `I` | Iron | Ham demir cevheri |
+| 5 | `yellow_crystal` | `Y` | Yellow Crystal | Nadir özel kristal |
+| 6 | `energy` | `E` | Energy | İşlenmiş elektrik enerjisi |
+| 7 | `titanium` | `T` | Titanium | Yüksek dayanımlı ileri metal |
+| 8 | `fuel` | `F` | Fuel | Motorlar/fabrikalar için yakıt |
+| 9 | `asphalt` | `A` | Asphalt | Yol yapımı malzemesi |
+| 10 | `uranium` | `U` | Uranium | Nükleer yakıt (nadir, ileri seviye) |
+| 11 | `metal` | `M` | Metal | İşlenmiş demir — ana yapı malzemesi |
+
+---
+
+## 3. Orijinal Binalar ve Doğrulanmış İnşa Maliyetleri
+*Kaynak: Decompile Source Extraction Report (`f.java` / `d.java` katalog yapıları).*
+
+### 3.1. Madenler (5 Tür)
+| Anahtar | Kod | İsim | İnşa Maliyeti | Üretim | Girdi | Output / Input Slot | HP | İnşa Süresi | Kilit Lv | İade | Not |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| `water_mine` | `W` | Water Mine | 2× Stone, 1× Metal | `water` | — | 8 / 0 | 9 | 12s | 1 | %33 | Su kaynakları üzerine kurulur |
+| `stone_mine` | `S` | Stone Mine | 2× Stone | `stone` | — | 8 / 0 | 8 | 10s | 1 | %33 | Taş yatakları üzerine kurulur |
+| `iron_mine` | `I` | Iron Mine | 3× Stone, 1× Metal | `iron` | — | 8 / 0 | 8 | 12s | 1 | %33 | Demir cevheri madeni |
+| `yellow_crystal_mine` | `Y` | Yellow Crystal Mine | 4× Stone, 2× Metal | `yellow_crystal` | — | 6 / 0 | 8 | 15s | 2 | %33 | Nadir kristal sahaları |
+| `power_mine` | `F` | Power Mine | 3× Stone, 2× Metal | `power` | — | 6 / 0 | 6 | 12s | 1 | %33 | Enerji sahası |
+
+### 3.2. Fabrikalar & İstasyonlar (7 Tür)
+*Kaynak: Decompile rapor + `robotic_planet_data.json`. Üretim zincirinin kritik darboğazları `metal_factory` ve `fuel_station`dır.*
+
+| Anahtar | Kod | İsim | İnşa Maliyeti | Üretim | Girdi | Output / Input Slot | HP | İnşa Süresi | Kilit Lv | İade |
+|---|---|---|---|---|---|---|---|---|---|---|
+| `metal_factory` | `M` | Metal Factory | 5× Stone, 4× Metal, 2× Iron | `metal` | 1× Iron, 1× Fuel | 4 / 8 | 6 | 20s | 5 | %33 |
+| `energy_station` | `E` | Energy Station | 4× Stone, 3× Metal, 2× Crystal | `energy` | 1× **Yellow Crystal**, 1× Iron | 4 / 8 | 6 | 18s | 2 | %33 |
+| `fuel_station` | `R` | Fuel Station | 4× Stone, 3× Metal | `fuel` | 1× Power | 4 / 6 | 6 | 15s | 2 | %33 |
+| `uranium_station` | `U` | Uranium Station | 8× Stone, 6× Metal, 4× Titanium | `uranium` | 1× **Yellow Crystal**, 1× Titanium | 2 / 6 | 6 | 25s | 5 | %20 |
+| `crystal_station` | `C` | Crystal Station | 4× Stone, 3× Metal | `crystal` | 1× Stone | 4 / 6 | 6 | 16s | 2 | %33 |
+| `titanium_station` | `T` | Titanium Station | 6× Stone, 5× Metal, 3× Iron | `titanium` | 1× Iron, 1× Fuel | 4 / 8 | 6 | 20s | 3 | %33 |
+| `asphalt_station` | `A` | Asphalt Station | 3× Stone, 2× Metal | `asphalt` | 1× Stone, 1× Fuel | 4 / 6 | 6 | 15s | 6 | %33 |
+
+> **Önemli Düzeltme Notu:** Mevcut `GameData.gd` içinde `energy_station` ve `uranium_station` girdisi yanlışlıkla `crystal` yazılmış; doğrusu `yellow_crystal` olacak (böylece `yellow_crystal_mine` üretimi gerçek zincire bağlanır).
+
+### 3.3. Özel Yapılar (3 Tür)
+| Anahtar | Kod | İsim | İnşa Maliyeti | Üretim | Output / Input Slot | HP | İnşa Süresi | Kilit Lv | İade |
+|---|---|---|---|---|---|---|---|---|---|
+| `storage` | `L` | Storage Facility | 4× Stone, 2× Metal | — (Depolama & dağıtım) | 0 / 16 | 10 | 18s | 1 | %33 |
+| `research_lab` | `D` | Research Lab | 10× Stone, 8× Metal, 5× Crystal | `tech` (Teknoloji & birim yükseltme) | 0 / 4 | 7 | 24s | 6 | %20 |
+| `hq` | `HQ` | Headquarters | — | — | 0 / 0 | 20 | 0s | 0 | %0 |
+
+---
+
+## 4. Robotlar
+
+### 4.1. Orijinal 4 Standart Robot (Temel Sürüm)
+*Kaynak: Decompile Source Extraction Report + `robotic_planet_data.json`. Ana üs veya robot fabrikasından üretilir.*
+
+| Anahtar | Kod | İsim | Üretim Maliyeti | Üretim Süresi | Taşıma Hızı (Döngü) | Hız Çarpanı | Kapasite | Kilit Lv | Rol |
+|---|---|---|---|---|---|---|---|---|---|
+| `build` (Worker) | `G` | Worker / Build Robot | 2× Metal, 1× Power | 25 tick | — | 1.0 | 0 | 1 | Bina inşası, onarım (`LaborAgent`), engel temizleme |
+| `transporter` | `B` | Transporter | 3× Metal, 2× Power | 30 tick | 30 tick (Normal) | 1.0 | 1 | 1 | Standart kaynak taşıma (Lojistik) |
+| `heavy_transporter` | `H` | Heavy Transporter | 6× Metal, 4× Fuel, 2× Crystal | 10 tick *(eski kodda 40)* | 10 tick (Hızlı) | 2.0 | 1 | 3 | Gelişmiş, çok hızlı lojistik |
+| `scout` | `M` | Scout | 2× Metal, 2× Power | 15 tick *(eski kodda 20)* | Yüksek Hız | 3.0 | 0 | 2 | Harita keşfi (Sis açma / Fog of War) |
+
+### 4.2. Remaster / Genişletme Robotları (5 Konsept — Temel Sürümden Sonra)
+*Not: Orijinal decompile kodda bulunmamaktadır; temel oyun tamamlandıktan sonra eklenecek konsept birimlerdir.*
+
+| Anahtar | Kod | İsim | Taslak Rol | Taslak Hız / Süre | Kapasite / HP | Kilit Lv |
+|---|---|---|---|---|---|---|
+| `saw` | `S` | Saw Robot | Haritadaki engelleri (orman/kaya) temizleme | Orta (25 tick) | Kapasite: 2 | 2 |
+| `road` | `R` | Road Robot | Yol (TrafficNode) ağını otomatik döşeme, Asphalt taşıma | Yavaş (35 tick) | Kapasite: 5 Asphalt | 6 |
+| `farm` | `F` | Farm Robot | Organik kaynak üretimi / su döngüsü desteği | Orta (30 tick) | Kapasite: 3 | 4 |
+| `battle` | `X` | Battle Robot | Üs ve konvoy savunması, savaş birimi | Yüksek (15 tick) | HP: 20 | 5 |
+| `drill` | `D` | Drill Robot | Derin yeraltı kaynaklarına (Uranium, Titanium) sondaj | Çok Yavaş (50 tick) | Kapasite: 8 | 5 |
+
+---
+
+## 5. Oyun Mekanikleri & Sistem Notları
+*Kaynak: Decompile analizleri ve eski `GameData.gd` taslak dokümantasyonu.*
+
+- **Üretim Döngüsü:** Taban döngü `3000 ms` (3 saniye). %100 verimlilikte dakikada maks. 20 birim.
+- **Verimlilik Formülü:** `Success_Delivery / (Success_Delivery + Wait_Time)`. HUD grafikleri için son `50` döngü (`efficiency_history_buffer`) tutulur.
+- **İnşaat Aşamaları:** `Skeleton -> Construction -> Complete`. Worker (`build`) robotu tamir işini de üstlenir.
+- **Yıkım İadesi:** Standart binalar `%33` (`0.33`), özel/ileri binalar (`uranium_station`, `research_lab`) `%20` (`0.20`).
+- **Yol & Yerleştirme:**
+  - Robotlar yalnızca yol ağı (`TrafficNode` / `ROAD`) üzerinde hareket eder.
+  - Orijinalde 1 tile içinde 4 sub-tile yapısı ve engel tipleri (`Rocks`, `Craters`, `Existing Buildings`) bulunur.
+  - Harita boyutu: Min `32`, Varsayılan `56`, Maks `76`.
+- **Hız Seçenekleri:** `0.0` (Pause), `1.0`, `2.0`, `4.0`.
+- **Denge Referansları (Eski Taslaktan Not):**
+  - Oyuncu başı maks. birim: `50`, maks. bina: `30`, varsayılan görüş menzili: `5.0` tile, pathfinding cache: `256`.
+  - AI zorluk çarpanları: `easy` (0.8 kaynak / 0.7 inşa / 30s saldırı), `normal` (1.0 / 1.0 / 20s), `hard` (1.3 / 1.2 / 15s).
+- **Ses & Müzik Yuvaları (Gelecek Aşama):**
+  - SFX: `unit_move`, `unit_attack`, `unit_death`, `building_place`, `building_complete`, `building_destroy`, `resource_collect`, `menu_click`, `victory`, `defeat`.
+  - Müzik: `menu`, `gameplay`, `battle`.
+- **Planlanan Sistem Mimarisi (Eski `GameManager.gd` taslağından):**
+  - Modüller: `MapSystem`, `ResourceManager`, `UnitManager`, `BuildingManager`, `AIPlayer`, `UIManager` (HUD), `AudioManager`.
+  - **Save / Load Tasarımı:** `user://saves/slot_<N>.robotic` dosyaları (`timestamp`, `map_size`, `ai_difficulty`, `map_seed`, `resources`, `units`, `buildings` durumlarının serileştirilmesi).
+  - **Kazanma / Kaybetme:** Player HQ yıkılırsa `game_lost`, AI HQ yıkılırsa `game_won` → oyun duraklatılır ve sonuç sinyali/sesi tetiklenir.
+  - *(Uygulama Notu: Hız kontrolü için `Engine.time_scale` yerine sistemlere `scaled_delta` geçmek kamera/UI akıcılığını korur.)*
+- **Orijinal Java Kaynak Referansı (`robotic_planet_data.json` & decompile):**
+  - Paketler: `com.simusphere.robotic` (`RoboticPlanetActivity`, `CrashActivity`, `RoboticReceiver`), `pka.util.ai.search.grid` (`GridPath`, A* grid arama, `XYNONE` geçersiz koordinat), `pka.android.opengl.texture` (`Subtexture`, `QuadSubtexture`).
+  - **Tile-Locking:** Bina yerleştirilirken ilgili karo (ve gerekirse komşu alt karolar) kilitlenir; `TrafficNode` yol bağlantısı zorunludur.
+  - **Kaynak ID Doğrulaması:** `Energy Station` = `(5, 4) -> 6` (`yellow_crystal` + `iron` -> `energy`), `Uranium Station` = `(5, 7) -> 10` (`yellow_crystal` + `titanium` -> `uranium`), `Metal Factory` = `(4, 8) -> 11`, `Titanium Station` = `(4, 8) -> 7`, `Asphalt Station` = `(1, 8) -> 9`, `Crystal Station` = `(1) -> 2`, `Fuel Station` = `(3) -> 8`.
+
+---
+
+## 6. Kalan Tasarım Kararları & Sonraki Adımlar
+- [x] 12 kaynak türü ve ID eşlemeleri doğrulandı
+- [x] 14 bina inşa maliyeti ve tüm üretim reçeteleri doğrulandı
+- [x] 4 orijinal robot statları + 5 remaster genişletme konsepti ayrıştırıldı
+- [ ] Bölüm / Dünya (`LevelData`) hedefleri, başlangıç kaynakları ve `Mission Code` sistemi
+- [ ] Robot üretim akışı (HQ üzerinden mi, yoksa ayrı üretim panelinden mi basılacak?)
+- [ ] Kaynak yatakları (su/taş/demir/sarı kristal) harita üretimi ve maden yerleşim kuralı
+- [ ] Araştırma (`research_lab`) teknoloji ağacı ve etkileri
+- [ ] Düşman AI & savaş mekaniği (temel ekonomi oturduktan sonra)
+- [ ] Yeni görsel asset'ler hazır olduğunda `res://assets/` entegrasyonu
+

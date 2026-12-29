@@ -25,6 +25,9 @@ func connect_building_signals() -> void:
 
 # =============================================================================
 func update(delta: float) -> void:
+	for r in robots:
+		if is_instance_valid(r):
+			r.update(delta)
 	_task_timer += delta
 	if _task_timer >= TASK_INTERVAL:
 		_task_timer = 0.0
@@ -45,10 +48,12 @@ func spawn_robot(robot_type: String, world_pos: Vector2, player: int) -> Robot:
 func _assign_tasks() -> void:
 	if building_manager == null: return
 	for r in robots:
-		if not r.is_idle(): continue
+		if not is_instance_valid(r) or not r.is_idle(): continue
 		if r.robot_type in WORKER_TYPES:
 			_assign_construct_if_needed(r)
 			continue
+		if r.robot_type == "scout":
+			continue  # Scout görevleri keşif aşamasında eklenecek
 		if r.has_cargo(): _assign_delivery(r)
 		else:             _assign_pickup(r)
 
@@ -106,6 +111,7 @@ func _find_idle_worker(player: int) -> Robot:
 	# NOT: Şu an ilk bulunan boşta worker'ı döner (mesafe karşılaştırması yapmaz).
 	# Birden fazla worker olduğunda "en yakın" mantığı gerekirse burası genişletilir.
 	for r in robots:
+		if not is_instance_valid(r): continue
 		if r.owner_player != player: continue
 		if r.robot_type not in WORKER_TYPES: continue
 		if not r.is_idle(): continue
@@ -116,5 +122,5 @@ func _find_idle_worker(player: int) -> Robot:
 func get_robots_by_player(player: int) -> Array[Robot]:
 	var result: Array[Robot] = []
 	for r in robots:
-		if r.owner_player == player: result.append(r)
+		if is_instance_valid(r) and r.owner_player == player: result.append(r)
 	return result

@@ -196,6 +196,10 @@ func _add_to_output(res: GameResource) -> int:
 func add_to_input_bin(res: GameResource) -> int:
 	for i in range(input_bins.size()):
 		if input_bins[i] == null:
+			if res.get_parent() != self:
+				if res.get_parent() != null:
+					res.get_parent().remove_child(res)
+				add_child(res)
 			input_bins[i] = res
 			res.delivered_to_bin(self, i)
 			_eff_success += 1
