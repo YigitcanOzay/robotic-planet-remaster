@@ -17,8 +17,10 @@ var construction_queue: Array[Dictionary] = []
 var player_hq: Building = null
 var ai_hq: Building     = null
 
-# Oyuncu bazlı Ana Bina (HQ) kaynak stoğu
-var player_stockpile: Dictionary = {0: {}, 1: {}}
+# Oyuncu bazlı Ana Bina (HQ) kaynak stoğu + depolama kapasitesi
+const HQ_STORAGE_CAPACITY: int = 64
+var player_stockpile: Dictionary    = {0: {}, 1: {}}
+var hq_inbound_reserved: Dictionary = {0: 0, 1: 0}
 
 # =============================================================================
 # KAYNAK / EKONOMİ YÖNETİMİ
@@ -30,8 +32,40 @@ func init_starting_resources(player: int, amounts: Dictionary) -> void:
 		var val: int = int(amounts[res_type])
 		if val > 0:
 			stock[res_type] = val
-	player_stockpile[player] = stock
+	player_stockpile[player]    = stock
+	hq_inbound_reserved[player] = 0
 	emit_signal("resources_changed", player)
+
+func get_hq_stock(player: int) -> Dictionary:
+	return player_stockpile.get(player, {})
+
+func get_hq_used_space(player: int) -> int:
+	var total := 0
+	var stock: Dictionary = player_stockpile.get(player, {})
+	for res_type in stock:
+		total += max(0, int(stock[res_type]))
+	return total
+
+func has_hq_space(player: int) -> bool:
+	return (get_hq_used_space(player) + int(hq_inbound_reserved.get(player, 0))) < HQ_STORAGE_CAPACITY
+
+func reserve_hq_inbound(player: int) -> void:
+	hq_inbound_reserved[player] = int(hq_inbound_reserved.get(player, 0)) + 1
+
+func release_hq_inbound(player: int) -> void:
+	var cur: int = int(hq_inbound_reserved.get(player, 0))
+	if cur > 0:
+		hq_inbound_reserved[player] = cur - 1
+
+func format_hq_stock(player: int) -> String:
+	var stock: Dictionary = player_stockpile.get(player, {})
+	var parts: Array = []
+	for res_type in GameData.RESOURCES:
+		var amt: int = int(stock.get(res_type, 0))
+		if amt > 0:
+			var code = GameData.RESOURCES[res_type].get("code", "?")
+			parts.append("%s:%d" % [code, amt])
+	return "Boş" if parts.is_empty() else " ".join(parts)
 
 func add_stockpile(player: int, res_type: String, amount: int) -> void:
 	if amount <= 0: return
@@ -65,6 +99,42 @@ func get_available_resources(player: int) -> Dictionary:
 				if slot != null and is_instance_valid(slot):
 					totals[slot.resource_type] = totals.get(slot.resource_type, 0) + 1
 	return totals
+
+func find_depot_with_resource(player: int, res_type: String) -> Building:
+	"""İstenen kaynağı barındıran depoyu döner: önce HQ, HQ'da yoksa Base Station."""
+	var stock: Dictionary = player_stockpile.get(player, {})
+	if int(stock.get(res_type, 0)) > 0:
+		var hq = get_hq_for_player(player)
+		if hq != null:
+			return hq
+	for b in buildings:
+		if not is_instance_valid(b) or b.owner_player != player or not b.is_constructed:
+			continue
+		if b.is_base_station and b.count_input_of_type(res_type) > 0:
+			return b
+	return null
+
+func withdraw_one_from_depot(player: int, depot: Building, res_type: String) -> bool:
+	"""Belirli bir depodan (HQ veya Base Station) 1 birim kaynak çeker."""
+	if depot != null and is_instance_valid(depot):
+		if depot.building_key == "hq":
+			var stock: Dictionary = player_stockpile.get(player, {})
+			if int(stock.get(res_type, 0)) > 0:
+				stock[res_type] = int(stock[res_type]) - 1
+				if stock[res_type] <= 0:
+					stock.erase(res_type)
+				emit_signal("resources_changed", player)
+				return true
+		elif depot.is_base_station:
+			for i in range(depot.input_bins.size()):
+				var slot = depot.input_bins[i]
+				if slot != null and is_instance_valid(slot) and slot.resource_type == res_type:
+					slot.queue_free()
+					depot.input_bins[i] = null
+					depot.queue_redraw()
+					emit_signal("resources_changed", player)
+					return true
+	return withdraw_one_from_hq_or_base(player, res_type)
 
 func can_afford(player: int, cost: Dictionary) -> bool:
 	if cost.is_empty(): return true
@@ -127,7 +197,6 @@ func spend_resources(player: int, cost: Dictionary) -> bool:
 	return true
 
 func withdraw_one_from_hq_or_base(player: int, res_type: String) -> bool:
-	"""Fabrika tedariki için HQ veya Base Station stoğundan 1 birim kaynak çeker."""
 	return spend_resources(player, {res_type: 1})
 
 # =============================================================================

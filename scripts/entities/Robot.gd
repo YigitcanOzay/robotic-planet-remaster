@@ -20,12 +20,12 @@ var capacity: int          = 1
 var cargo: GameResource    = null
 
 # --- Pil / Şarj sistemi ---
-var battery: float               = 100.0
-const MAX_BATTERY: float         = 100.0
+var battery: float                 = 100.0
+const MAX_BATTERY: float           = 100.0
 const BATTERY_DRAIN_PER_SEC: float = 1.4
 const LOW_BATTERY_THRESHOLD: float = 25.0
-const CHARGE_RATE_STATION: float = 35.0
-const CHARGE_RATE_HQ: float      = 8.0
+const CHARGE_RATE_STATION: float   = 35.0
+const CHARGE_RATE_HQ: float        = 8.0
 
 # --- Görev state machine ---
 enum State {
@@ -56,17 +56,24 @@ var target_bin_index: int         = -1
 var path: PackedVector2Array      = []
 var path_index: int               = 0
 
+# Rezervasyon takip bayrakları (iptal/yıkımda sızıntı olmasın)
+var _pickup_reserved: bool           = false
+var _delivery_inbound_reserved: bool = false
+var _delivery_res_type: String       = ""
+var _hq_inbound_reserved: bool       = false
+
 # Şantiye malzeme taşıma
 var material_site: Building       = null
 var material_res_type: String     = ""
 var is_construction_cargo: bool   = false
 
-# HQ → Fabrika girdi tedariki
+# Depo (HQ / Base Station) → Fabrika girdi tedariki
+var supply_depot: Building        = null
 var supply_factory: Building      = null
 var supply_res_type: String       = ""
 var _supply_reserved: bool        = false
 
-# Madenci (Drill) robot alanları
+# Drill (Madenci) robot alanları
 var workplace_building: Building  = null
 var target_deposit_grid: Vector2i = Vector2i(-1, -1)
 var _mine_timer: float            = 0.0
@@ -113,13 +120,11 @@ func _draw() -> void:
 	draw_polyline(PackedVector2Array([pts[0], pts[1], pts[2], pts[0]]),
 		Color.BLACK, 1.5)
 
-	# Taşınan kaynak (üstünde renkli kutu)
 	if cargo != null and is_instance_valid(cargo):
 		var col = GameData.resource_color(cargo.resource_type)
 		draw_rect(Rect2(-5, -14, 10, 10), col)
 		draw_rect(Rect2(-5, -14, 10, 10), Color.BLACK, false, 1.0)
 
-	# Pil göstergesi (şarj <%65 iken veya şarj olurken göster)
 	if battery < 65.0 or state == State.CHARGING:
 		var ratio: float = clamp(battery / MAX_BATTERY, 0.0, 1.0)
 		var bcol := Color(0.95, 0.25, 0.20)
@@ -138,7 +143,6 @@ func update(delta: float) -> void:
 	if delta <= 0.0:
 		return
 
-	# Aktif çalışırken pil tüket (boşta HQ'da veya şarj olurken tüketmez)
 	if state in [
 		State.RETURNING_TO_HQ, State.MOVING_TO_CHARGE,
 		State.MOVING_TO_PICKUP, State.MOVING_TO_DROPOFF,
@@ -152,14 +156,12 @@ func update(delta: float) -> void:
 		if battery < 65.0:
 			queue_redraw()
 	elif state == State.IDLE and battery < MAX_BATTERY:
-		# HQ'da boşta beklerken yavaşça şarj olur
 		if building_manager != null:
 			var hq = building_manager.get_hq_for_player(owner_player)
 			if hq != null and is_at_hq(hq):
 				battery = min(MAX_BATTERY, battery + CHARGE_RATE_HQ * delta)
 				queue_redraw()
 
-	# Drill robotun maden binası yıkıldıysa hemen serbest bırakıp HQ'ya dön
 	if robot_type == "miner" and state in [
 		State.MOVING_TO_MINE_BUILDING, State.MOVING_TO_DEPOSIT,
 		State.MINING, State.RETURNING_TO_MINE_BUILDING, State.WAITING_IN_MINE
@@ -179,10 +181,7 @@ func update(delta: float) -> void:
 				_move_along_path(delta)
 
 		State.MOVING_TO_CHARGE:
-			if target_building == null or not is_instance_valid(target_building):
-				_cancel_and_return_hq()
-				return
-			if is_blocked:
+			if target_building == null or not is_instance_valid(target_building) or is_blocked:
 				_cancel_and_return_hq()
 				return
 			_move_along_path(delta)
@@ -191,10 +190,7 @@ func update(delta: float) -> void:
 			_do_charging(delta)
 
 		State.MOVING_TO_PICKUP, State.MOVING_TO_DROPOFF, State.MOVING_TO_CONSTRUCT:
-			if target_building == null or not is_instance_valid(target_building):
-				_cancel_and_return_hq()
-				return
-			if is_blocked:
+			if target_building == null or not is_instance_valid(target_building) or is_blocked:
 				_cancel_and_return_hq()
 				return
 			_move_along_path(delta)
@@ -264,7 +260,6 @@ func _move_along_path(delta: float) -> void:
 	var speed_mult := 1.0
 	if map_system != null:
 		speed_mult = map_system.get_speed_multiplier(map_system.world_to_grid(global_position))
-	# Pil tamamen bittiyse robot yavaşlar (tamamen kilitlenmesin, şarj istasyonuna ulaşabilsin)
 	if battery <= 1.0:
 		speed_mult *= 0.45
 	var step: float = speed * speed_mult * delta
@@ -295,7 +290,7 @@ func _on_arrived() -> void:
 		State.MOVING_TO_DELIVER_MATERIAL:
 			_deliver_material_to_site()
 		State.MOVING_TO_HQ_FOR_SUPPLY:
-			_pickup_supply_at_hq()
+			_pickup_supply_at_depot()
 		State.MOVING_TO_DELIVER_SUPPLY:
 			_deliver_supply_to_factory()
 		State.MOVING_TO_MINE_BUILDING:
@@ -331,7 +326,6 @@ func _do_charging(delta: float) -> void:
 	queue_redraw()
 	if battery >= MAX_BATTERY:
 		target_building = null
-		# Drill robotun atanmış madeni hâlâ varsa işine geri dönsün!
 		if robot_type == "miner" and workplace_building != null and is_instance_valid(workplace_building):
 			if move_to_via_roads(workplace_building.global_position):
 				target_building = workplace_building
@@ -397,13 +391,16 @@ func move_direct_to(world_pos: Vector2) -> void:
 	path_index = 0
 
 # =============================================================================
-# ANA BİNAYA (HQ) DÖNÜŞ
+# ANA BİNAYA (HQ) DÖNÜŞ & REZERVASYON TEMİZLEME
 # =============================================================================
 
-func is_at_hq(hq: Building) -> bool:
-	if hq == null or not is_instance_valid(hq) or map_system == null:
+func is_at_building(b: Building) -> bool:
+	if b == null or not is_instance_valid(b) or map_system == null:
 		return false
-	return map_system.world_to_grid(global_position) == hq.grid_position
+	return map_system.world_to_grid(global_position) == b.grid_position
+
+func is_at_hq(hq: Building) -> bool:
+	return is_at_building(hq)
 
 func return_to_hq(hq: Building) -> void:
 	if hq == null or not is_instance_valid(hq):
@@ -418,25 +415,42 @@ func return_to_hq(hq: Building) -> void:
 	move_to_via_roads(hq.global_position)
 
 func _on_arrived_at_hq() -> void:
+	# Yalnızca inşaat kargosu veya HQ'da yer varsa teslim et; HQ doluysa elde tut (Base Station'a gitsin!)
 	if cargo != null and is_instance_valid(cargo):
 		if is_construction_cargo:
 			cargo.queue_free()
-		elif building_manager != null:
+			cargo = null
+		elif building_manager != null and building_manager.has_hq_space(owner_player):
 			building_manager.deliver_to_hq(owner_player, cargo)
-		else:
-			cargo.queue_free()
-		cargo = null
+			cargo = null
 	is_construction_cargo = false
 	_reset_to_idle()
 	queue_redraw()
 
+func _release_all_reservations() -> void:
+	if _pickup_reserved and target_building != null and is_instance_valid(target_building):
+		target_building.release_output_bin(target_bin_index)
+	_pickup_reserved = false
+
+	if _delivery_inbound_reserved and target_building != null and is_instance_valid(target_building):
+		target_building.release_inbound(_delivery_res_type)
+	_delivery_inbound_reserved = false
+	_delivery_res_type = ""
+
+	if _hq_inbound_reserved and building_manager != null:
+		building_manager.release_hq_inbound(owner_player)
+	_hq_inbound_reserved = false
+
+	if _supply_reserved and supply_factory != null and is_instance_valid(supply_factory):
+		supply_factory.release_inbound(supply_res_type)
+	_supply_reserved = false
+
 func _reset_to_idle() -> void:
+	_release_all_reservations()
 	if target_building != null and is_instance_valid(target_building):
 		if target_building.assigned_worker == self:
 			target_building.assigned_worker = null
-	if _supply_reserved and supply_factory != null and is_instance_valid(supply_factory):
-		supply_factory.release_inbound(supply_res_type)
-	_supply_reserved  = false
+	supply_depot      = null
 	supply_factory    = null
 	supply_res_type   = ""
 	target_building   = null
@@ -462,20 +476,31 @@ func _cancel_and_return_hq() -> void:
 # =============================================================================
 
 func assign_pickup_task(from_building: Building, bin_index: int) -> bool:
+	if not from_building.reserve_output_bin(bin_index):
+		return false
+	if not move_to(from_building.global_position):
+		from_building.release_output_bin(bin_index)
+		return false
 	target_building  = from_building
 	target_bin_index = bin_index
-	if not move_to(from_building.global_position):
-		target_building  = null
-		target_bin_index = -1
-		return false
-	state = State.MOVING_TO_PICKUP
+	_pickup_reserved = true
+	state            = State.MOVING_TO_PICKUP
 	return true
 
 func assign_delivery_task(to_building: Building) -> bool:
-	target_building = to_building
 	if not move_to_via_roads(to_building.global_position):
-		target_building = null
 		return false
+	target_building = to_building
+	if to_building.building_key == "hq":
+		if building_manager != null:
+			building_manager.reserve_hq_inbound(owner_player)
+			_hq_inbound_reserved = true
+	else:
+		var ctype: String = get_cargo_type()
+		if ctype != "":
+			to_building.reserve_inbound(ctype)
+			_delivery_inbound_reserved = true
+			_delivery_res_type = ctype
 	state = State.MOVING_TO_DROPOFF
 	return true
 
@@ -541,20 +566,22 @@ func _cancel_material_task() -> void:
 	_cancel_and_return_hq()
 	queue_redraw()
 
-# --- HQ/Depo → Fabrika Girdi Tedariki ---
+# --- HQ / Base Station → Fabrika Girdi Tedariki ---
 
-func assign_factory_supply_task(hq: Building, factory: Building, res_type: String) -> bool:
+func assign_factory_supply_task(depot: Building, factory: Building, res_type: String) -> bool:
 	factory.reserve_inbound(res_type)
+	supply_depot     = depot
 	supply_factory   = factory
 	supply_res_type  = res_type
 	_supply_reserved = true
-	target_building  = hq
-	if is_at_hq(hq):
-		_pickup_supply_at_hq()
+	target_building  = depot
+	if is_at_building(depot):
+		_pickup_supply_at_depot()
 		return true
-	if not move_to_via_roads(hq.global_position):
+	if not move_to_via_roads(depot.global_position):
 		factory.release_inbound(res_type)
 		_supply_reserved = false
+		supply_depot     = null
 		supply_factory   = null
 		supply_res_type  = ""
 		target_building  = null
@@ -562,11 +589,11 @@ func assign_factory_supply_task(hq: Building, factory: Building, res_type: Strin
 	state = State.MOVING_TO_HQ_FOR_SUPPLY
 	return true
 
-func _pickup_supply_at_hq() -> void:
+func _pickup_supply_at_depot() -> void:
 	if supply_factory == null or not is_instance_valid(supply_factory) or building_manager == null:
 		_cancel_supply_task()
 		return
-	if not building_manager.withdraw_one_from_hq_or_base(owner_player, supply_res_type):
+	if not building_manager.withdraw_one_from_depot(owner_player, supply_depot, supply_res_type):
 		_cancel_supply_task()
 		return
 	var res = GameResource.new()
@@ -593,6 +620,7 @@ func _deliver_supply_to_factory() -> void:
 		if slot != -1:
 			emit_signal("resource_delivered", self, cargo, supply_factory)
 			cargo = null
+	supply_depot    = null
 	supply_factory  = null
 	supply_res_type = ""
 	target_building = null
@@ -604,9 +632,9 @@ func _cancel_supply_task() -> void:
 	if _supply_reserved and supply_factory != null and is_instance_valid(supply_factory):
 		supply_factory.release_inbound(supply_res_type)
 	_supply_reserved = false
+	supply_depot     = null
 	supply_factory   = null
 	supply_res_type  = ""
-	# Kargo zaten HQ'dan çekildiyse HQ'ya geri götürülüp teslim edilir (kayıp yok)
 	_cancel_and_return_hq()
 	queue_redraw()
 
@@ -620,6 +648,7 @@ func assign_construct_task(building: Building) -> bool:
 	return true
 
 func _do_pickup() -> void:
+	_pickup_reserved = false
 	if target_building == null or not is_instance_valid(target_building):
 		_cancel_and_return_hq()
 		return
@@ -642,6 +671,15 @@ func _do_pickup() -> void:
 	state            = State.IDLE
 
 func _do_dropoff() -> void:
+	if _hq_inbound_reserved and building_manager != null:
+		building_manager.release_hq_inbound(owner_player)
+	_hq_inbound_reserved = false
+
+	if _delivery_inbound_reserved and target_building != null and is_instance_valid(target_building):
+		target_building.release_inbound(_delivery_res_type)
+	_delivery_inbound_reserved = false
+	_delivery_res_type = ""
+
 	if target_building == null or not is_instance_valid(target_building) or cargo == null or not is_instance_valid(cargo):
 		if cargo != null and not is_instance_valid(cargo):
 			cargo = null
@@ -699,7 +737,7 @@ func _finish_construct() -> void:
 	emit_signal("task_completed", self)
 
 # =============================================================================
-# DRILL (MADENCİ) ROBOT DÖNGÜSÜ
+# DRILL (MADENCİ) ROBOT DÖNGÜSÜ (Tükenen kaynak yatakları)
 # =============================================================================
 
 func assign_mine_building(mine: Building) -> bool:
@@ -716,7 +754,6 @@ func _start_next_mine_cycle() -> void:
 		_abort_miner_to_hq()
 		return
 
-	# Pil kritikse önce şarj istasyonuna (veya HQ'ya) uğra, sonra madenine dön
 	if needs_charging() and building_manager != null and map_system != null:
 		var from_grid = map_system.world_to_grid(global_position)
 		var charger = building_manager.get_nearest_charging_station(global_position, owner_player, from_grid)
@@ -762,8 +799,18 @@ func _do_mining(delta: float) -> void:
 		_abort_miner_to_hq()
 		return
 
+	# Kaynak yatağından 1 birim kaz (rezerv azalır, 0 olunca tükenir)
+	var harvested: String = ""
+	if map_system != null:
+		harvested = map_system.harvest_deposit(target_deposit_grid)
+	if harvested == "":
+		# Bu kare az önce tükenmiş — maden binasına dönüp yakın başka kare ara
+		move_direct_to(workplace_building.global_position)
+		state = State.RETURNING_TO_MINE_BUILDING
+		return
+
 	var res = GameResource.new()
-	res.resource_type = workplace_building.produces
+	res.resource_type = harvested
 	add_child(res)
 	res.visible = false
 	cargo = res

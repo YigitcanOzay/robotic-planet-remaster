@@ -47,10 +47,11 @@ var hp: float     = 0.0
 var max_hp: float = 0.0
 
 # --- Bin sistemi ---
-var input_bins: Array  = []
-var output_bins: Array = []
-var max_input_slots: int  = 0
-var max_output_slots: int = 0
+var input_bins: Array      = []
+var output_bins: Array     = []
+var output_reserved: Array = []
+var max_input_slots: int   = 0
+var max_output_slots: int  = 0
 
 # --- Üretim ---
 var produces: String           = ""
@@ -79,8 +80,11 @@ func _ready() -> void:
 	inputs_needed       = building_data.get("inputs", {})
 	production_cycle_ms = float(building_data.get("production_cycle_ms", 3000))
 
-	input_bins  = _empty_bins(max_input_slots)
-	output_bins = _empty_bins(max_output_slots)
+	input_bins      = _empty_bins(max_input_slots)
+	output_bins     = _empty_bins(max_output_slots)
+	output_reserved = []
+	for _i in range(max_output_slots):
+		output_reserved.append(false)
 
 	if is_robot_factory:
 		for rtype in GameData.PRODUCIBLE_ROBOTS:
@@ -473,8 +477,23 @@ func add_to_input_bin(res: GameResource) -> int:
 			return i
 	return -1
 
+func reserve_output_bin(index: int) -> bool:
+	if index < 0 or index >= output_bins.size():
+		return false
+	if output_bins[index] == null or not is_instance_valid(output_bins[index]):
+		return false
+	if output_reserved[index]:
+		return false
+	output_reserved[index] = true
+	return true
+
+func release_output_bin(index: int) -> void:
+	if index >= 0 and index < output_reserved.size():
+		output_reserved[index] = false
+
 func remove_from_output_bin(index: int) -> GameResource:
 	if index < 0 or index >= output_bins.size(): return null
+	output_reserved[index] = false
 	var res = output_bins[index]
 	if res != null and is_instance_valid(res):
 		output_bins[index] = null
@@ -486,17 +505,26 @@ func remove_from_output_bin(index: int) -> GameResource:
 
 func get_available_output() -> int:
 	for i in range(output_bins.size()):
-		if output_bins[i] != null and is_instance_valid(output_bins[i]):
+		if output_bins[i] != null and is_instance_valid(output_bins[i]) and not output_reserved[i]:
 			return i
 	return -1
 
+func count_unreserved_output() -> int:
+	var n := 0
+	for i in range(output_bins.size()):
+		if output_bins[i] != null and is_instance_valid(output_bins[i]) and not output_reserved[i]:
+			n += 1
+	return n
+
+func get_total_inbound_reserved() -> int:
+	var total := 0
+	for k in inbound_reserved:
+		total += int(inbound_reserved[k])
+	return total
+
 func has_input_space(res_type: String) -> bool:
-	var has_empty := false
-	for s in input_bins:
-		if s == null or not is_instance_valid(s):
-			has_empty = true
-			break
-	if not has_empty:
+	var free_slots: int = max_input_slots - count_input_filled() - get_total_inbound_reserved()
+	if free_slots <= 0:
 		return false
 	if is_base_station or inputs_needed.is_empty():
 		return true

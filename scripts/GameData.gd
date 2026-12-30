@@ -6,7 +6,7 @@
 class_name GameData
 extends Node
 
-const VERSION: String = "0.8.0"
+const VERSION: String = "0.8.5"
 
 # --- KAYNAKLAR (13 TÜR: 12 temel + Microchip) ---
 
@@ -26,10 +26,10 @@ const RESOURCES: Dictionary = {
 	"microchip":      {"id":12, "code":"Ch", "name":"Microchip"},
 }
 
-# Başlangıç HQ kaynak stoğu (temel zinciri ve Robot Factory'yi kurmaya yetecek kadar)
+# Başlangıç HQ kaynak stoğu (temel zincir + Charging Station + Robot Factory kurmaya yeterli)
 const STARTING_RESOURCES: Dictionary = {
 	"stone":   20,
-	"metal":   16,
+	"metal":   22,
 	"iron":    6,
 	"power":   6,
 	"crystal": 4,

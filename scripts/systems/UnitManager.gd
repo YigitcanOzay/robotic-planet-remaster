@@ -1,5 +1,5 @@
 # =============================================================================
-# UnitManager.gd — Robot filosu, Robot Factory üretimi, görev/şarj/tedarik atama
+# UnitManager.gd — Dengeli (Round-Robin) görev kuyruğu, HQ→Base taşma ve filo
 # =============================================================================
 
 class_name UnitManager
@@ -15,6 +15,13 @@ var _task_timer: float   = 0.0
 const TASK_INTERVAL: float = 0.5
 
 const WORKER_TYPES: Array[String] = ["build"]
+
+# Adil sıralı (round-robin) dağıtım sayaçları — tek madene/fabrikaya saplanmayı önler
+var _pickup_seq: int            = 0
+var _last_pickup_seq: Dictionary = {}
+var _supply_seq: int            = 0
+var _last_supply_seq: Dictionary = {}
+var _prefer_supply_next: bool   = true
 
 func connect_building_signals() -> void:
 	if building_manager == null:
@@ -50,17 +57,15 @@ func spawn_robot(robot_type: String, world_pos: Vector2, player: int) -> Robot:
 	return r
 
 func _on_robot_factory_produced(factory: Building, robot_type: String) -> void:
-	"""Robot Factory 1 Microchip + 1 Metal ile yeni robot ürettiğinde çağrılır."""
 	if factory == null or not is_instance_valid(factory):
 		return
 	var r = spawn_robot(robot_type, factory.global_position, factory.owner_player)
-	# Yeni üretilen robot hemen HQ'ya döner veya sıradaki tick'te görev alır
 	var hq = building_manager.get_hq_for_player(factory.owner_player)
 	if hq != null:
 		r.return_to_hq(hq)
 
 # =============================================================================
-# MADEN İSTASYONLARINA DRILL ROBOT ATAMA (Sadece mevcut filodan — ücretsiz spawn yok!)
+# MADEN İSTASYONLARINA DRILL ROBOT ATAMA (Her maden kendi Drill robotuyla çalışır)
 # =============================================================================
 
 func _on_building_completed(building: Building) -> void:
@@ -84,7 +89,6 @@ func _try_dispatch_miner_for_mine(mine: Building) -> void:
 	if not map_system.has_road_path(hq.grid_position, mine.grid_position):
 		return
 
-	# Yalnızca mevcut boşta (IDLE) Drill Robot atanır; yoksa Robot Factory'den üretilmeli!
 	var idle_miner: Robot = null
 	for r in robots:
 		if not is_instance_valid(r): continue
@@ -99,7 +103,7 @@ func _try_dispatch_miner_for_mine(mine: Building) -> void:
 		idle_miner.assign_mine_building(mine)
 
 # =============================================================================
-# GENEL GÖREV ATAMA, ŞARJ VE ANA BİNAYA DÖNÜŞ
+# DENGELİ GÖREV ATAMA, ŞARJ VE ANA BİNAYA DÖNÜŞ
 # =============================================================================
 
 func _assign_tasks() -> void:
@@ -121,40 +125,50 @@ func _assign_tasks() -> void:
 				r.return_to_hq(hq)
 			continue
 
-		# 1) Build robotu: malzemeleri tamamlanmış şantiyelere git
+		# 1) Build robotu: sadece inşaat yapar
 		if r.robot_type in WORKER_TYPES:
 			if not _assign_construct_if_needed(r):
 				if hq != null and not r.is_at_hq(hq):
 					r.return_to_hq(hq)
 			continue
 
-		# 2) Boşta Drill robotu → HQ'ya dönüp bekle
+		# 2) Boşta Drill robotu → HQ'da bekler
 		if r.robot_type == "miner":
 			if hq != null and not r.is_at_hq(hq):
 				r.return_to_hq(hq)
 			continue
 
-		# 3) Scout (ileriki aşama)
+		# 3) Scout
 		if r.robot_type == "scout":
 			if hq != null and not r.is_at_hq(hq):
 				r.return_to_hq(hq)
 			continue
 
-		# 4) Transporter / Heavy Transporter
+		# 4) Transporter / Heavy Transporter — tek taşıma birimi; dengeli sıra ile çalışır
 		if r.has_cargo():
 			if not _assign_delivery(r):
 				if hq != null and not r.is_at_hq(hq):
 					r.return_to_hq(hq)
 		else:
-			# Öncelik A: Şantiye malzeme teslimatı (HQ → Şantiye)
+			# Öncelik A: Şantiye malzeme teslimatı (yeni binalar beklemesin)
 			if _assign_material_delivery(r, hq):
 				continue
-			# Öncelik B: HQ/Depo → Fabrika girdi tedariki (Microchip/Metal/Robot Factory vb.)
-			if _assign_factory_supply(r, hq):
+
+			# Öncelik B/C: Fabrika tedariki ile Maden/Fabrika toplama arasında DENGELİ dönüşüm!
+			var assigned := false
+			if _prefer_supply_next:
+				assigned = _assign_factory_supply(r)
+				if not assigned:
+					assigned = _assign_pickup(r)
+			else:
+				assigned = _assign_pickup(r)
+				if not assigned:
+					assigned = _assign_factory_supply(r)
+			_prefer_supply_next = not _prefer_supply_next
+
+			if assigned:
 				continue
-			# Öncelik C: Maden/fabrika çıktısını topla
-			if _assign_pickup(r):
-				continue
+
 			# İşi bitti → Ana Binaya (HQ) dönüp bekle
 			if hq != null and not r.is_at_hq(hq):
 				r.return_to_hq(hq)
@@ -196,52 +210,111 @@ func _assign_material_delivery(r: Robot, hq: Building) -> bool:
 				return true
 	return false
 
-func _assign_factory_supply(r: Robot, hq: Building) -> bool:
-	if hq == null:
-		return false
+func _assign_factory_supply(r: Robot) -> bool:
+	"""Tüm fabrikalar arasında adil (round-robin) sırayla hammadde tedariki yapar (HQ veya Base Station'dan)."""
 	var factories = building_manager.get_factories_needing_supply(r.owner_player)
 	if factories.is_empty():
 		return false
 	var r_grid = map_system.world_to_grid(r.global_position)
-	if not r.is_at_hq(hq) and not map_system.has_road_path(r_grid, hq.grid_position):
+	var avail = building_manager.get_available_resources(r.owner_player)
+
+	var best_fac: Building   = null
+	var best_depot: Building = null
+	var best_res: String     = ""
+	var best_score: float    = -1e9
+
+	for fac in factories:
+		var needed_res: String = fac.get_needed_inbound_resource(avail)
+		if needed_res == "":
+			continue
+		var depot: Building = building_manager.find_depot_with_resource(r.owner_player, needed_res)
+		if depot == null:
+			continue
+		if not r.is_at_building(depot) and not map_system.has_road_path(r_grid, depot.grid_position):
+			continue
+		if not map_system.has_road_path(depot.grid_position, fac.grid_position):
+			continue
+
+		var age: int = _supply_seq - int(_last_supply_seq.get(fac.get_instance_id(), 0))
+		var score: float = float(age) * 30.0
+		# Metal Factory / Fuel Station / Microchip Factory / Robot Factory hepsi sırayla beslenir
+		if fac.building_key in ["fuel_station", "metal_factory"]:
+			score += 15.0
+		if score > best_score:
+			best_score = score
+			best_fac   = fac
+			best_depot = depot
+			best_res   = needed_res
+
+	if best_fac == null or best_depot == null:
 		return false
 
-	var avail = building_manager.get_available_resources(r.owner_player)
-	for fac in factories:
-		if not map_system.has_road_path(hq.grid_position, fac.grid_position):
-			continue
-		var needed_res = fac.get_needed_inbound_resource(avail)
-		if needed_res != "":
-			if r.assign_factory_supply_task(hq, fac, needed_res):
-				return true
+	if r.assign_factory_supply_task(best_depot, best_fac, best_res):
+		_supply_seq += 1
+		_last_supply_seq[best_fac.get_instance_id()] = _supply_seq
+		return true
+	return false
+
+func _has_any_dropoff_for(player: int, from_grid: Vector2i, res_type: String) -> bool:
+	# 1) Girdi bekleyen ulaşılabilir fabrika var mı?
+	var factories = building_manager.get_buildings_needing_input(res_type)
+	for f in factories:
+		if f.owner_player == player and map_system.has_road_path(from_grid, f.grid_position):
+			return true
+	# 2) HQ'da boş yer var mı?
+	var hq = building_manager.get_hq_for_player(player)
+	if hq != null and building_manager.has_hq_space(player) and map_system.has_road_path(from_grid, hq.grid_position):
+		return true
+	# 3) HQ doluysa Base Station'da boş yer var mı?
+	var storages = building_manager.get_storages_with_space(player)
+	for s in storages:
+		if map_system.has_road_path(from_grid, s.grid_position):
+			return true
 	return false
 
 func _assign_pickup(r: Robot) -> bool:
+	"""Tüm maden ve fabrikalar arasında adil (round-robin) sırayla ürün toplar;
+	tek madene saplanmaz, işlenmiş fabrika çıktılarına (Metal/Fuel/Microchip) öncelik verir."""
 	var outputs = building_manager.get_buildings_with_output(r.owner_player)
 	if outputs.is_empty():
 		return false
 	var r_grid = map_system.world_to_grid(r.global_position)
-	var hq = building_manager.get_hq_for_player(r.owner_player)
-	var best_b: Building = null
-	var best_bin: int    = -1
-	var best_dist        = INF
+
+	var best_b: Building  = null
+	var best_bin: int     = -1
+	var best_score: float = -1e9
 
 	for entry in outputs:
 		var b: Building = entry["building"]
 		var bin: int    = entry["bin"]
 		if not map_system.has_road_path(r_grid, b.grid_position):
 			continue
-		if hq != null and not map_system.has_road_path(b.grid_position, hq.grid_position):
+		var res_type: String = b.produces
+		if not _has_any_dropoff_for(r.owner_player, b.grid_position, res_type):
 			continue
-		var d = b.global_position.distance_to(r.global_position)
-		if d < best_dist:
-			best_dist = d
-			best_b    = b
-			best_bin  = bin
+
+		var age: int = _pickup_seq - int(_last_pickup_seq.get(b.get_instance_id(), 0))
+		var unreserved: int = b.count_unreserved_output()
+		var score: float = float(age) * 25.0 + float(unreserved) * 8.0
+		# İşlenmiş ürün üreten fabrikalar (Metal, Fuel, Microchip) öncelikli toplansın
+		if not b.is_mine:
+			score += 80.0
+		# Hafif mesafe kırıcısı (eşitlik durumunda yakın olanı seç, ama asla tek madene saplanma)
+		var dist_tiles: float = b.global_position.distance_to(r.global_position) / 32.0
+		score -= dist_tiles * 0.5
+
+		if score > best_score:
+			best_score = score
+			best_b     = b
+			best_bin   = bin
 
 	if best_b == null or best_bin == -1:
 		return false
-	return r.assign_pickup_task(best_b, best_bin)
+	if r.assign_pickup_task(best_b, best_bin):
+		_pickup_seq += 1
+		_last_pickup_seq[best_b.get_instance_id()] = _pickup_seq
+		return true
+	return false
 
 func _assign_delivery(r: Robot) -> bool:
 	var ctype = r.get_cargo_type()
@@ -249,30 +322,38 @@ func _assign_delivery(r: Robot) -> bool:
 		return false
 	var r_grid = map_system.world_to_grid(r.global_position)
 
-	# 1) Önce bu kaynağı girdi olarak bekleyen ulaşılabilir bir Fabrika var mı?
+	# 1) Önce bu kaynağı girdi olarak bekleyen ulaşılabilir bir Fabrika (en az dolu olanı seç)
 	var factories = building_manager.get_buildings_needing_input(ctype)
-	var nearest_factory: Building = null
-	var best_dist = INF
+	var best_factory: Building = null
+	var best_need: int = 999999
 	for b in factories:
 		if b.owner_player != r.owner_player: continue
 		if not map_system.has_road_path(r_grid, b.grid_position): continue
-		var d = b.global_position.distance_to(r.global_position)
+		var cur_have: int = b.count_input_of_type(ctype) + int(b.inbound_reserved.get(ctype, 0))
+		if cur_have < best_need:
+			best_need = cur_have
+			best_factory = b
+	if best_factory != null:
+		return r.assign_delivery_task(best_factory)
+
+	# 2) HQ'da depolama limiti dolmadıysa HQ'ya taşı
+	var hq = building_manager.get_hq_for_player(r.owner_player)
+	if hq != null and building_manager.has_hq_space(r.owner_player):
+		if map_system.has_road_path(r_grid, hq.grid_position):
+			return r.assign_delivery_task(hq)
+
+	# 3) HQ depolama sınırı dolduysa Base Station (Depo)'ya doldurmaya başla!
+	var storages = building_manager.get_storages_with_space(r.owner_player)
+	var nearest_storage: Building = null
+	var best_dist = INF
+	for s in storages:
+		if not map_system.has_road_path(r_grid, s.grid_position): continue
+		var d = s.global_position.distance_to(r.global_position)
 		if d < best_dist:
 			best_dist = d
-			nearest_factory = b
-	if nearest_factory != null:
-		return r.assign_delivery_task(nearest_factory)
-
-	# 2) Fabrika yoksa Ana Binaya (HQ) taşı
-	var hq = building_manager.get_hq_for_player(r.owner_player)
-	if hq != null and map_system.has_road_path(r_grid, hq.grid_position):
-		return r.assign_delivery_task(hq)
-
-	# 3) HQ'ya yol yoksa ulaşılabilir bir Base Station (Depo)'ya bırak
-	var storages = building_manager.get_storages_with_space(r.owner_player)
-	for s in storages:
-		if map_system.has_road_path(r_grid, s.grid_position):
-			return r.assign_delivery_task(s)
+			nearest_storage = s
+	if nearest_storage != null:
+		return r.assign_delivery_task(nearest_storage)
 
 	return false
 
@@ -308,7 +389,6 @@ func get_robots_by_player(player: int) -> Array[Robot]:
 	return result
 
 func get_fleet_summary(player: int) -> Dictionary:
-	"""HQ bilgi paneli için robot türü bazında {total, idle} sayımı."""
 	var summary: Dictionary = {}
 	for r in robots:
 		if not is_instance_valid(r) or r.owner_player != player:

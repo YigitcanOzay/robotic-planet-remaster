@@ -14,6 +14,7 @@ var camera: Camera2D = null
 # Seçim durumu
 var selected_building: Building = null
 var selected_robot: Robot = null
+var selected_deposit_tile: Vector2i = Vector2i(-1, -1)
 var info_panel: PanelContainer = null
 var info_label: Label = null
 var demolish_btn: Button = null
@@ -633,6 +634,10 @@ func _try_select_at_screen(screen_pos: Vector2) -> void:
 		_select_robot(nearest)
 		return
 
+	if map_system.get_deposit(grid) != "":
+		_select_deposit(grid)
+		return
+
 	_clear_selection()
 
 func _find_nearest_robot(world_pos: Vector2) -> Robot:
@@ -650,27 +655,40 @@ func _find_nearest_robot(world_pos: Vector2) -> Robot:
 	return best
 
 func _select_building(b: Building) -> void:
-	selected_building = b
-	selected_robot = null
-	info_panel.visible = true
+	selected_building     = b
+	selected_robot        = null
+	selected_deposit_tile = Vector2i(-1, -1)
+	info_panel.visible    = true
 	if demolish_btn != null:
 		demolish_btn.visible = (b.owner_player == 0 and b.building_key != "hq")
 	if robot_order_box != null:
 		robot_order_box.visible = (b.owner_player == 0 and b.is_robot_factory and b.is_constructed)
 
 func _select_robot(r: Robot) -> void:
-	selected_robot = r
-	selected_building = null
-	info_panel.visible = true
+	selected_robot        = r
+	selected_building     = null
+	selected_deposit_tile = Vector2i(-1, -1)
+	info_panel.visible    = true
+	if demolish_btn != null:
+		demolish_btn.visible = false
+	if robot_order_box != null:
+		robot_order_box.visible = false
+
+func _select_deposit(grid: Vector2i) -> void:
+	selected_deposit_tile = grid
+	selected_building     = null
+	selected_robot        = null
+	info_panel.visible    = true
 	if demolish_btn != null:
 		demolish_btn.visible = false
 	if robot_order_box != null:
 		robot_order_box.visible = false
 
 func _clear_selection() -> void:
-	selected_building = null
-	selected_robot = null
-	info_panel.visible = false
+	selected_building     = null
+	selected_robot        = null
+	selected_deposit_tile = Vector2i(-1, -1)
+	info_panel.visible    = false
 	if demolish_btn != null:
 		demolish_btn.visible = false
 	if robot_order_box != null:
@@ -714,6 +732,22 @@ func _update_info_panel() -> void:
 			_clear_selection()
 			return
 		info_label.text = _format_robot_info(selected_robot)
+	elif selected_deposit_tile != Vector2i(-1, -1):
+		if map_system == null or map_system.get_deposit(selected_deposit_tile) == "":
+			_clear_selection()
+			return
+		info_label.text = _format_deposit_info(selected_deposit_tile)
+
+func _format_deposit_info(grid: Vector2i) -> String:
+	var res_type: String = map_system.get_deposit(grid)
+	var amt: int = map_system.get_deposit_amount(grid)
+	var rname: String = GameData.RESOURCES.get(res_type, {}).get("name", res_type)
+	var code: String  = GameData.RESOURCES.get(res_type, {}).get("code", "?")
+	var lines: Array = []
+	lines.append("[Maden Yatağı] %s (%s)" % [rname, code])
+	lines.append("Kalan Rezerv: %d birim" % amt)
+	lines.append("Tükenince yeni kaynağa maden kur.")
+	return "\n".join(lines)
 
 func _format_building_info(b: Building) -> String:
 	var lines: Array = []
@@ -724,19 +758,30 @@ func _format_building_info(b: Building) -> String:
 	if not b.is_constructed and not b.all_materials_delivered():
 		lines.append("Malzeme: %s" % b.format_material_progress())
 
-	if b.building_key == "hq" and unit_manager != null:
-		var fleet = unit_manager.get_fleet_summary(b.owner_player)
-		lines.append("--- ROBOT FİLOSU ---")
-		for rtype in GameData.PRODUCIBLE_ROBOTS:
-			if rtype in fleet:
-				var rname = GameData.get_robot(rtype).get("name", rtype)
-				var info = fleet[rtype]
-				lines.append("%s: %d (boşta: %d)" % [rname, info["total"], info["idle"]])
+	if b.building_key == "hq":
+		if building_manager != null:
+			var used: int = building_manager.get_hq_used_space(b.owner_player)
+			var cap: int  = BuildingManager.HQ_STORAGE_CAPACITY
+			lines.append("--- HQ DEPO (%d / %d) ---" % [used, cap])
+			lines.append(building_manager.format_hq_stock(b.owner_player))
+			if used >= cap:
+				lines.append("(HQ dolu -> Base Station kullanılıyor)")
+		if unit_manager != null:
+			var fleet = unit_manager.get_fleet_summary(b.owner_player)
+			lines.append("--- ROBOT FİLOSU ---")
+			for rtype in GameData.PRODUCIBLE_ROBOTS:
+				if rtype in fleet:
+					var rname = GameData.get_robot(rtype).get("name", rtype)
+					var info = fleet[rtype]
+					lines.append("%s: %d (boşta: %d)" % [rname, info["total"], info["idle"]])
 	elif b.is_robot_factory and b.is_constructed:
 		lines.append("Inbound: %s" % b.format_input_breakdown())
 		lines.append("Kuyrukta sipariş: %d" % b.get_total_robot_orders())
 	elif b.is_base_station and b.is_constructed:
-		lines.append("Depo: %d / %d (%s)" % [b.count_input_filled(), b.max_input_slots, b.format_input_breakdown()])
+		lines.append("--- BASE DEPO (%d / %d) ---" % [b.count_input_filled(), b.max_input_slots])
+		lines.append(b.format_input_breakdown())
+		if building_manager != null and building_manager.has_hq_space(b.owner_player):
+			lines.append("(HQ dolunca taşanlar buraya gelir)")
 	else:
 		if b.produces != "" and b.produces != "robot":
 			lines.append("Üretim: %s" % b.produces)
@@ -776,11 +821,13 @@ func _building_status_text(b: Building) -> String:
 		return "Build Robot bekleniyor"
 
 	if b.building_key == "hq":
+		if building_manager != null and not building_manager.has_hq_space(b.owner_player):
+			return "Ana Üs (Depo Dolu)"
 		return "Ana Üs (Aktif)"
 	if b.is_charging_station:
 		return "Aktif (Hızlı robot şarjı)"
 	if b.is_base_station:
-		return "Aktif (Kaynak deposu)"
+		return "Aktif (Ek kaynak deposu)"
 	if b.is_robot_factory:
 		if b.get_total_robot_orders() <= 0:
 			return "Hazır (Aşağıdan sipariş ekle)"
@@ -792,7 +839,7 @@ func _building_status_text(b: Building) -> String:
 		if building_manager != null and not building_manager.is_connected_to_hq(b):
 			return "Yol bağlantısı yok"
 		if not b.has_nearby_deposit:
-			return "Yakında uygun maden yok (üretim durdu)"
+			return "Maden yok/tükendi! Yıkınca Drill Robot HQ'ya döner"
 		if b.assigned_miner == null or not is_instance_valid(b.assigned_miner):
 			return "Boşta Drill Robot yok (Robot Factory ile üret!)"
 		return "Aktif (Drill Robot çalışıyor)"
@@ -806,11 +853,11 @@ func _robot_state_text(state: int) -> String:
 		Robot.State.CHARGING:                   return "Şarj oluyor"
 		Robot.State.MOVING_TO_PICKUP:           return "Kaynağa gidiyor"
 		Robot.State.PICKING_UP:                 return "Kaynak alıyor"
-		Robot.State.MOVING_TO_DROPOFF:          return "Ana binaya/fabrikaya taşıyor"
+		Robot.State.MOVING_TO_DROPOFF:          return "Depoya/fabrikaya taşıyor"
 		Robot.State.DROPPING_OFF:               return "Teslim ediyor"
 		Robot.State.MOVING_TO_HQ_FOR_MATERIAL:  return "HQ'dan inşaat malzemesi almaya gidiyor"
 		Robot.State.MOVING_TO_DELIVER_MATERIAL: return "Şantiyeye malzeme taşıyor"
-		Robot.State.MOVING_TO_HQ_FOR_SUPPLY:    return "HQ'dan fabrika girdisi almaya gidiyor"
+		Robot.State.MOVING_TO_HQ_FOR_SUPPLY:    return "Depodan fabrika girdisi almaya gidiyor"
 		Robot.State.MOVING_TO_DELIVER_SUPPLY:   return "Fabrikaya hammadde taşıyor"
 		Robot.State.MOVING_TO_CONSTRUCT:        return "Şantiyeye gidiyor"
 		Robot.State.CONSTRUCTING:               return "İnşa ediyor"
