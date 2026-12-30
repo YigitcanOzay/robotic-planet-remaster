@@ -127,16 +127,32 @@ Fiziksel bin tabanlı ekonomi: Her kaynak birim olarak binaların output/input s
   - **Tile-Locking:** Bina yerleştirilirken ilgili karo (ve gerekirse komşu alt karolar) kilitlenir; `TrafficNode` yol bağlantısı zorunludur.
   - **Kaynak ID Doğrulaması:** `Energy Station` = `(5, 4) -> 6` (`yellow_crystal` + `iron` -> `energy`), `Uranium Station` = `(5, 7) -> 10` (`yellow_crystal` + `titanium` -> `uranium`), `Metal Factory` = `(4, 8) -> 11`, `Titanium Station` = `(4, 8) -> 7`, `Asphalt Station` = `(1, 8) -> 9`, `Crystal Station` = `(1) -> 2`, `Fuel Station` = `(3) -> 8`.
 
+- **Orijinal Ekran Görüntülerinden Doğrulanan Kritik Sistemler (Base, Robot Factory, Charging Station):**
+  - **Ana Üs (`Base` / `HQ`) & Başlangıç Robotları:**
+    - Başlangıçta HQ'daki robot sayısı ve çeşidi, o seviyenin zorluğuna ve o dünyanın baskın elementlerine göre belirlenir (ücretsiz sınırsız robot spawn edilmez).
+    - Base panelinde mevcut 7 robot türü sayısı (`Transporter`, `Build`, `Saw`, `Drill`, `Farm`, `Battle`, `Road`), `Available Space` doluluk çubuğu ve 12 kaynak türü stoğu (`STORAGE`) görünür.
+    - **Base İstasyonu (Depo):** Toplanan kaynakların/madenlerin biriktirilmesi ve dağıtılması için ek depolama binası.
+  - **Robot Factory (Robot Üretimi — Zorunlu Bina):**
+    - Yeni robot **yalnızca `Robot Factory` kurulduğunda** üretilebilir (HQ tek başına ücretsiz robot üretmez).
+    - **Reçete:** `1× Microchip + 1× Metal → 1× Robot` (`Inbound` 8 slot, `Production Orders` robot sipariş kuyruğu, `Outbound` 4 slot).
+    - **Microchip Üretim Zinciri:** `Crystal` + `Ore (Iron)` maden istasyonları → `Drill / Mining` robotların bunları toplaması → `Microchip Factory` (`1× Crystal + 1× Ore → 1× Microchip`) → `Robot Factory`.
+    - Fabrika panelinde `Workload` (verimlilik), `Armor`, `Inbound`, `Production Orders`, `Outbound` bölümleri bulunur.
+  - **Charging Station (Şarj İstasyonu):**
+    - Robotların pil/şarjı vardır; çalıştıkça azalır.
+    - Şarjı kritik seviyeye düşen robot, dolum için yollar üzerinden **Charging Station**'a uğrayıp şarj olduktan sonra görevine devam eder.
+  - **Orijinal Sekmeli İnşa Menüsü:** `Resources` (`Granite`, `Wood`, `Ore`, `Crystal`, `Oil Rig`, `Farm`), `Factories` (`Cement`, `Metal`, `Microchip`, `Ammunition`, `Robot Factory`, `Refinery`, `Missile`, `Asphalt`), `Battle`, `Other` (`Base`, `Charging Station`, vb.).
+
 ---
 
 ## 6. Kalan Tasarım Kararları & Sonraki Adımlar
 - [x] 12 kaynak türü ve ID eşlemeleri doğrulandı
 - [x] 14 bina inşa maliyeti ve tüm üretim reçeteleri doğrulandı
-- [x] 4 orijinal robot statları + 5 remaster genişletme konsepti ayrıştırıldı
-- [ ] Bölüm / Dünya (`LevelData`) hedefleri, başlangıç kaynakları ve `Mission Code` sistemi
-- [ ] Robot üretim akışı (HQ üzerinden mi, yoksa ayrı üretim panelinden mi basılacak?)
-- [ ] Kaynak yatakları (su/taş/demir/sarı kristal) harita üretimi ve maden yerleşim kuralı
+- [x] Robot üretim akışı netleşti: `Robot Factory` (`Microchip + Metal`), `Microchip Factory` (`Crystal + Ore`)
+- [x] `Charging Station` (robot pil/şarj) ve `Base Station` (depo) rolleri netleşti
+- [x] Seviye bazlı başlangıç robot filosu (sınırsız spawn yok) kuralı netleşti
+- [ ] Bölüm / Dünya (`LevelData`) hedefleri, zorluk-robot dağılımı ve `Mission Code` sistemi
 - [ ] Araştırma (`research_lab`) teknoloji ağacı ve etkileri
-- [ ] Düşman AI & savaş mekaniği (temel ekonomi oturduktan sonra)
+- [ ] Düşman AI & savaş (`Battle` sekmesi, `Ammunition` / `Missile` / `Battle Robot`)
 - [ ] Yeni görsel asset'ler hazır olduğunda `res://assets/` entegrasyonu
+
 

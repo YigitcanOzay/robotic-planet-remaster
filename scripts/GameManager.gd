@@ -77,11 +77,13 @@ func _init_map() -> void:
 	_lay_road_line(Vector2i(6, 5), Vector2i(11, 5))   # HQ doğu ana yol
 	_lay_road_line(Vector2i(8, 5), Vector2i(8, 9))    # güney kolu
 
-	# Başlangıç doğal kaynak yatakları (oyuncunun maden döngüsünü hemen görmesi ve genişlemesi için)
+	# Başlangıç doğal kaynak yatakları (oyuncunun tüm zinciri kurabilmesi için)
 	map_system.set_deposit(Vector2i(6, 3), "stone")
 	map_system.set_deposit(Vector2i(7, 3), "stone")
 	map_system.set_deposit(Vector2i(10, 3), "iron")
 	map_system.set_deposit(Vector2i(11, 3), "iron")
+	map_system.set_deposit(Vector2i(12, 4), "crystal")
+	map_system.set_deposit(Vector2i(13, 4), "crystal")
 	map_system.set_deposit(Vector2i(6, 9), "power")
 	map_system.set_deposit(Vector2i(6, 10), "power")
 	map_system.set_deposit(Vector2i(12, 8), "water")
@@ -92,7 +94,7 @@ func _init_map() -> void:
 	# Başlangıç binaları (yolun hemen KENARINDA — yolu asla kesmez!)
 	_place_starter("stone_mine", Vector2i(7, 4))   # (7,5) yoluna bitişik, taş yatağının yanında
 	_place_starter("iron_mine",  Vector2i(10, 4))  # (10,5) yoluna bitişik, demir yatağının yanında
-	_place_starter("storage",    Vector2i(11, 6))  # (11,5) yoluna bitişik
+	_place_starter("storage",    Vector2i(11, 6))  # (11,5) yoluna bitişik Base Station (Depo)
 
 	# Kamera sınırlarını harita boyutuna göre ayarla
 	var cam = get_node_or_null("Camera2D")
@@ -131,12 +133,13 @@ func _set_road_tile(pos: Vector2i) -> void:
 
 func _spawn_starters() -> void:
 	if unit_manager == null or map_system == null: return
-	# Başlangıç robotları Ana Binadan (HQ) çıkar
+	# Seviyeye göre HQ başlangıç robot filosu (fazlası yalnızca Robot Factory ile üretilir)
 	var hq_world = map_system.grid_to_world(Vector2i(5, 5))
-	unit_manager.spawn_robot("transporter", hq_world, 0)
-	unit_manager.spawn_robot("transporter", hq_world, 0)
-	unit_manager.spawn_robot("transporter", hq_world, 0)
-	unit_manager.spawn_robot("build",       hq_world, 0)
+	var fleet: Dictionary = GameData.get_starting_fleet(current_level)
+	for rtype in fleet:
+		var count: int = int(fleet[rtype])
+		for _i in range(count):
+			unit_manager.spawn_robot(rtype, hq_world, 0)
 
 # =============================================================================
 func _process(delta: float) -> void:

@@ -62,6 +62,7 @@ func _generate_deposits(rng: RandomNumberGenerator) -> void:
 	var deposit_counts := {
 		"stone":          18,
 		"iron":           16,
+		"crystal":        14,
 		"power":          12,
 		"yellow_crystal": 8,
 	}

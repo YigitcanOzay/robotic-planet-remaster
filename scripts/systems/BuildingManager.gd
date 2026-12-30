@@ -1,5 +1,5 @@
 # =============================================================================
-# BuildingManager.gd — Bina yerleştirme, malzeme teslimatı, inşaat ve ekonomi
+# BuildingManager.gd — Bina yerleştirme, ekonomi, fabrika tedariki ve şarj istasyonları
 # =============================================================================
 
 class_name BuildingManager
@@ -9,6 +9,7 @@ signal building_placed(building: Building)
 signal building_completed(building: Building)
 signal building_destroyed(building: Building)
 signal resources_changed(player: int)
+signal robot_factory_produced(factory: Building, robot_type: String)
 
 var map_system: MapSystem = null
 var buildings: Array[Building] = []
@@ -48,7 +49,7 @@ func deliver_to_hq(player: int, res: GameResource) -> void:
 	add_stockpile(player, rtype, 1)
 
 func get_available_resources(player: int) -> Dictionary:
-	"""Oyuncunun HQ + Depo (storage) binalarında bulunan harcanabilir kaynakları."""
+	"""Oyuncunun HQ + Base Station (depo) binalarında bulunan harcanabilir kaynakları."""
 	var totals: Dictionary = {}
 	var stock: Dictionary = player_stockpile.get(player, {})
 	for res_type in stock:
@@ -59,8 +60,7 @@ func get_available_resources(player: int) -> Dictionary:
 	for b in buildings:
 		if not is_instance_valid(b) or b.owner_player != player:
 			continue
-		var is_storage: bool = b.produces == "" and b.max_input_slots > 0
-		if is_storage:
+		if b.is_base_station:
 			for slot in b.input_bins:
 				if slot != null and is_instance_valid(slot):
 					totals[slot.resource_type] = totals.get(slot.resource_type, 0) + 1
@@ -106,11 +106,11 @@ func spend_resources(player: int, cost: Dictionary) -> bool:
 					stock.erase(res_type)
 				remaining -= take
 
-		# 2) Kalanı Storage bin'lerinden al
+		# 2) Kalanı Base Station (depo) bin'lerinden al
 		for b in buildings:
 			if remaining <= 0: break
 			if not is_instance_valid(b) or b.owner_player != player: continue
-			if not (b.produces == "" and b.max_input_slots > 0): continue
+			if not b.is_base_station: continue
 			var changed := false
 			for i in range(b.input_bins.size()):
 				if remaining <= 0: break
@@ -125,6 +125,10 @@ func spend_resources(player: int, cost: Dictionary) -> bool:
 
 	emit_signal("resources_changed", player)
 	return true
+
+func withdraw_one_from_hq_or_base(player: int, res_type: String) -> bool:
+	"""Fabrika tedariki için HQ veya Base Station stoğundan 1 birim kaynak çeker."""
+	return spend_resources(player, {res_type: 1})
 
 # =============================================================================
 func can_place(building_key: String, grid_pos: Vector2i) -> bool:
@@ -154,11 +158,9 @@ func place_building(building_key: String, grid_pos: Vector2i, player: int, charg
 	buildings.append(b)
 	map_system.place_building_tiles(grid_pos, b)
 
-	# Oyuncu yerleştirdiyse malzemeler HQ'dan Transporter ile taşınacak
 	if charge_cost and not cost.is_empty():
 		b.init_construction_materials(cost)
 
-	# Maden binasıysa yakında uygun maden yatağı var mı başlangıçta kontrol et
 	if b.is_mine and map_system != null:
 		var dep = map_system.find_nearest_deposit(grid_pos, b.produces, 4)
 		b.has_nearby_deposit = (dep != Vector2i(-1, -1))
@@ -175,12 +177,15 @@ func place_building(building_key: String, grid_pos: Vector2i, player: int, charg
 	})
 
 	b.building_destroyed.connect(_on_building_destroyed)
+	if b.is_robot_factory:
+		b.robot_produced.connect(_on_robot_factory_produced)
 	emit_signal("building_placed", b)
 	return b
 
+func _on_robot_factory_produced(factory: Building, robot_type: String) -> void:
+	emit_signal("robot_factory_produced", factory, robot_type)
+
 func demolish_building(building: Building) -> Dictionary:
-	"""Binayı yıkar ve orijinal kurallara göre kaynak iadesi yapar:
-	İnşaat hiç başlamadıysa %100, başladı/tamamlandıysa %33 (özel yapılar %20)."""
 	if building == null or not is_instance_valid(building):
 		return {}
 	if building.building_key == "hq":
@@ -198,7 +203,6 @@ func demolish_building(building: Building) -> Dictionary:
 			refund[res_type] = amt
 			add_stockpile(building.owner_player, res_type, amt)
 
-	# İnşaat kuyruğundaysa çıkar
 	var to_remove: Array = []
 	for entry in construction_queue:
 		if entry["building"] == building:
@@ -252,6 +256,9 @@ func _update_production(delta: float) -> void:
 			b.update(delta_ms)
 
 # =============================================================================
+# SORGULAR
+# =============================================================================
+
 func get_player_hq() -> Building:
 	return player_hq if is_instance_valid(player_hq) else null
 
@@ -262,7 +269,6 @@ func get_hq_for_player(player: int) -> Building:
 	return get_player_hq() if player == 0 else get_ai_hq()
 
 func get_buildings_needing_materials(player: int) -> Array[Building]:
-	"""HQ'dan malzeme teslimatı bekleyen şantiyeler."""
 	var result: Array[Building] = []
 	for b in buildings:
 		if not is_instance_valid(b): continue
@@ -272,7 +278,6 @@ func get_buildings_needing_materials(player: int) -> Array[Building]:
 	return result
 
 func get_buildings_awaiting_worker(player: int) -> Array[Building]:
-	"""Malzemeleri tamamlanmış, inşaatı bitmemiş ve atanmış worker'ı olmayan binalar."""
 	var result: Array[Building] = []
 	for b in buildings:
 		if not is_instance_valid(b): continue
@@ -285,7 +290,6 @@ func get_buildings_awaiting_worker(player: int) -> Array[Building]:
 	return result
 
 func get_mines_needing_miner(player: int) -> Array[Building]:
-	"""Tamamlanmış ve henüz atanmış madenci robotu olmayan maden binaları."""
 	var result: Array[Building] = []
 	for b in buildings:
 		if not is_instance_valid(b): continue
@@ -294,6 +298,35 @@ func get_mines_needing_miner(player: int) -> Array[Building]:
 		if b.assigned_miner != null and is_instance_valid(b.assigned_miner): continue
 		result.append(b)
 	return result
+
+func get_factories_needing_supply(player: int) -> Array[Building]:
+	"""HQ/Depo stoğundan girdi bekleyen tamamlanmış fabrikalar."""
+	var result: Array[Building] = []
+	var avail = get_available_resources(player)
+	for b in buildings:
+		if not is_instance_valid(b): continue
+		if b.owner_player != player or not b.is_constructed: continue
+		if b.inputs_needed.is_empty(): continue
+		if b.get_needed_inbound_resource(avail) != "":
+			result.append(b)
+	return result
+
+func get_nearest_charging_station(pos: Vector2, player: int, from_grid: Vector2i) -> Building:
+	"""En yakın yol-bağlantılı Charging Station'ı döner."""
+	if map_system == null:
+		return null
+	var best: Building = null
+	var best_dist = INF
+	for b in buildings:
+		if not is_instance_valid(b): continue
+		if b.owner_player != player or not b.is_constructed: continue
+		if not b.is_charging_station: continue
+		if not map_system.has_road_path(from_grid, b.grid_position): continue
+		var d = b.global_position.distance_to(pos)
+		if d < best_dist:
+			best_dist = d
+			best = b
+	return best
 
 func get_buildings_producing(resource_type: String) -> Array[Building]:
 	var result: Array[Building] = []
@@ -317,8 +350,7 @@ func get_storages_with_space(player: int) -> Array[Building]:
 	for b in buildings:
 		if not is_instance_valid(b) or not b.is_constructed: continue
 		if b.owner_player != player: continue
-		var is_storage: bool = b.produces == "" and b.max_input_slots > 0
-		if is_storage and b.has_input_space(""):
+		if b.is_base_station and b.has_input_space(""):
 			result.append(b)
 	return result
 
@@ -348,10 +380,6 @@ func _on_building_destroyed(building: Building) -> void:
 	if building == ai_hq:     ai_hq     = null
 	map_system.remove_building_tiles(building.grid_position)
 	emit_signal("building_destroyed", building)
-
-# =============================================================================
-# HUD için: bir oyuncunun harcanabilir kaynak sayımı (HQ + Storage)
-# =============================================================================
 
 func count_resources(player: int) -> Dictionary:
 	return get_available_resources(player)

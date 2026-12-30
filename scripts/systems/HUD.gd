@@ -1,5 +1,5 @@
 # =============================================================================
-# HUD.gd — Üst kaynak barı + sekmeli Bina Menüsü + A→B Yol Aracı + Bilgi Paneli
+# HUD.gd — Üst kaynak barı + sekmeli Bina Menüsü + Robot Factory Sipariş Paneli
 # CanvasLayer node'una bağlanır.
 # =============================================================================
 
@@ -17,6 +17,8 @@ var selected_robot: Robot = null
 var info_panel: PanelContainer = null
 var info_label: Label = null
 var demolish_btn: Button = null
+var robot_order_box: VBoxContainer = null
+var robot_order_count_labels: Dictionary = {}
 const ROBOT_SELECT_RADIUS: float = 26.0
 
 # Bina menüsü (sekmeli modal)
@@ -71,7 +73,7 @@ func _build_ui() -> void:
 	add_child(top)
 	resource_label = Label.new()
 	resource_label.text = "Kaynaklar yükleniyor..."
-	resource_label.add_theme_font_size_override("font_size", 22)
+	resource_label.add_theme_font_size_override("font_size", 21)
 	top.add_child(resource_label)
 
 	# --- Ana menüye dönüş butonu (sağ üst) ---
@@ -86,7 +88,7 @@ func _build_ui() -> void:
 	# --- Durum etiketi ---
 	status_label = Label.new()
 	status_label.position = Vector2(10, 70)
-	status_label.custom_minimum_size = Vector2(660, 40)
+	status_label.custom_minimum_size = Vector2(640, 40)
 	status_label.autowrap_mode = TextServer.AUTOWRAP_WORD
 	status_label.add_theme_font_size_override("font_size", 20)
 	status_label.add_theme_color_override("font_color", Color(1, 0.9, 0.3))
@@ -113,7 +115,7 @@ func _build_ui() -> void:
 	if game_manager.has_signal("game_speed_changed"):
 		game_manager.game_speed_changed.connect(_on_speed_changed)
 
-	# --- Alt panel 2. sıra: BİNA MENÜSÜ + YOL + SEÇ ---
+	# --- Alt panel 2. sıra: BİNA KUR + YOL + SEÇ ---
 	var action_row = HBoxContainer.new()
 	action_row.position = Vector2(10, 1820)
 	action_row.add_theme_constant_override("separation", 12)
@@ -148,8 +150,8 @@ func _build_ui() -> void:
 
 	# --- Bilgi paneli (sağ üstte, menü butonunun altında) ---
 	info_panel = PanelContainer.new()
-	info_panel.position = Vector2(670, 75)
-	info_panel.custom_minimum_size = Vector2(400, 220)
+	info_panel.position = Vector2(650, 75)
+	info_panel.custom_minimum_size = Vector2(420, 220)
 	info_panel.visible = false
 	add_child(info_panel)
 
@@ -169,9 +171,16 @@ func _build_ui() -> void:
 
 	info_label = Label.new()
 	info_label.text = ""
-	info_label.add_theme_font_size_override("font_size", 19)
+	info_label.add_theme_font_size_override("font_size", 18)
 	info_label.autowrap_mode = TextServer.AUTOWRAP_WORD
 	panel_vbox.add_child(info_label)
+
+	# --- Robot Factory Üretim Siparişi Kutusu (sadece Robot Factory seçiliyken görünür) ---
+	robot_order_box = VBoxContainer.new()
+	robot_order_box.add_theme_constant_override("separation", 4)
+	robot_order_box.visible = false
+	panel_vbox.add_child(robot_order_box)
+	_build_robot_order_controls()
 
 	demolish_btn = Button.new()
 	demolish_btn.text = "YIK (İade Al)"
@@ -184,6 +193,66 @@ func _build_ui() -> void:
 	# --- Sekmeli Bina Menüsü (Modal) ---
 	_build_construction_menu()
 
+func _build_robot_order_controls() -> void:
+	var header = Label.new()
+	header.text = "--- ROBOT SİPARİŞLERİ (1 Ch + 1 M) ---"
+	header.add_theme_font_size_override("font_size", 17)
+	header.add_theme_color_override("font_color", Color(0.55, 0.90, 1.0))
+	robot_order_box.add_child(header)
+
+	var current_lvl: int = _get_current_level()
+	for rtype in GameData.PRODUCIBLE_ROBOTS:
+		var rdata: Dictionary = GameData.get_robot(rtype)
+		var unlock_lvl: int = int(rdata.get("unlock_level", 1))
+		var unlocked: bool = unlock_lvl <= current_lvl
+
+		var row = HBoxContainer.new()
+		row.add_theme_constant_override("separation", 6)
+		robot_order_box.add_child(row)
+
+		var name_lbl = Label.new()
+		var rname: String = rdata.get("name", rtype)
+		if unlocked:
+			name_lbl.text = rname
+		else:
+			name_lbl.text = "%s (Lv.%d)" % [rname, unlock_lvl]
+			name_lbl.add_theme_color_override("font_color", Color(0.55, 0.55, 0.60))
+		name_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		name_lbl.add_theme_font_size_override("font_size", 17)
+		row.add_child(name_lbl)
+
+		var minus_btn = Button.new()
+		minus_btn.text = "-"
+		minus_btn.custom_minimum_size = Vector2(46, 38)
+		minus_btn.disabled = not unlocked
+		minus_btn.add_theme_font_size_override("font_size", 20)
+		minus_btn.pressed.connect(func(): _change_robot_order(rtype, -1))
+		row.add_child(minus_btn)
+
+		var cnt_lbl = Label.new()
+		cnt_lbl.text = "0"
+		cnt_lbl.custom_minimum_size = Vector2(36, 0)
+		cnt_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		cnt_lbl.add_theme_font_size_override("font_size", 18)
+		row.add_child(cnt_lbl)
+		robot_order_count_labels[rtype] = cnt_lbl
+
+		var plus_btn = Button.new()
+		plus_btn.text = "+"
+		plus_btn.custom_minimum_size = Vector2(46, 38)
+		plus_btn.disabled = not unlocked
+		plus_btn.add_theme_font_size_override("font_size", 20)
+		plus_btn.pressed.connect(func(): _change_robot_order(rtype, 1))
+		row.add_child(plus_btn)
+
+func _change_robot_order(robot_type: String, delta_amount: int) -> void:
+	get_viewport().gui_release_focus()
+	if selected_building == null or not is_instance_valid(selected_building):
+		return
+	if not selected_building.is_robot_factory or not selected_building.is_constructed:
+		return
+	selected_building.add_robot_order(robot_type, delta_amount)
+
 func _build_construction_menu() -> void:
 	build_menu_panel = PanelContainer.new()
 	build_menu_panel.position = Vector2(40, 200)
@@ -195,7 +264,6 @@ func _build_construction_menu() -> void:
 	root_vbox.add_theme_constant_override("separation", 14)
 	build_menu_panel.add_child(root_vbox)
 
-	# Üst başlık + kapat
 	var header = HBoxContainer.new()
 	header.add_theme_constant_override("separation", 12)
 	root_vbox.add_child(header)
@@ -216,7 +284,6 @@ func _build_construction_menu() -> void:
 	)
 	header.add_child(close_menu_btn)
 
-	# Sekme butonları (Kaynaklar | Fabrikalar | Diğer)
 	var tabs_hbox = HBoxContainer.new()
 	tabs_hbox.add_theme_constant_override("separation", 10)
 	root_vbox.add_child(tabs_hbox)
@@ -232,7 +299,6 @@ func _build_construction_menu() -> void:
 		tabs_hbox.add_child(tab_btn)
 		tab_buttons[tab_id] = tab_btn
 
-	# Kartların listelendiği scroll + grid alanı
 	var scroll = ScrollContainer.new()
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	scroll.custom_minimum_size = Vector2(960, 1200)
@@ -249,7 +315,6 @@ func _toggle_build_menu() -> void:
 	if build_menu_panel.visible:
 		build_menu_panel.visible = false
 		return
-	# Açarken yol/yerleştirme modunu kapat
 	road_mode = false
 	road_first_point = Vector2i(-1, -1)
 	if map_system:
@@ -262,15 +327,10 @@ func _select_build_tab(tab_id: String) -> void:
 	active_tab_id = tab_id
 	get_viewport().gui_release_focus()
 
-	# Sekme buton vurgusunu güncelle
 	for tid in tab_buttons:
 		var btn: Button = tab_buttons[tid]
-		if tid == tab_id:
-			btn.modulate = Color(1.0, 1.0, 1.0)
-		else:
-			btn.modulate = Color(0.65, 0.65, 0.72)
+		btn.modulate = Color(1.0, 1.0, 1.0) if tid == tab_id else Color(0.65, 0.65, 0.72)
 
-	# Mevcut kartları temizle
 	for child in build_menu_grid.get_children():
 		child.queue_free()
 
@@ -308,17 +368,22 @@ func _add_building_menu_card(key: String, data: Dictionary, current_lvl: int) ->
 	var detail_txt: String = ""
 	var produces: String = data.get("produces", "")
 	var inputs: Dictionary = data.get("inputs", {})
-	if not inputs.is_empty():
+	if key == "robot_factory":
+		detail_txt = "1 Ch + 1 M -> Robot üretir"
+	elif key == "charging_station":
+		detail_txt = "Robot pilini hızlı şarj eder"
+	elif not inputs.is_empty():
 		var in_parts: Array = []
 		for k in inputs:
-			in_parts.append(k)
-		detail_txt = "Girdi: %s -> %s" % [", ".join(in_parts), produces]
+			in_parts.append(GameData.RESOURCES.get(k, {}).get("code", k))
+		var out_code = GameData.RESOURCES.get(produces, {}).get("code", produces)
+		detail_txt = "%s -> %s (%s)" % ["+".join(in_parts), out_code, produces]
 	elif produces == "tech":
 		detail_txt = "Teknoloji araştırması"
 	elif produces != "":
-		detail_txt = "Doğal maden: %s" % produces
+		detail_txt = "Drill Robot madeni: %s" % produces
 	else:
-		detail_txt = "Depolama (%d slot)" % int(data.get("input_slots", 0))
+		detail_txt = "Kaynak deposu (%d slot)" % int(data.get("input_slots", 0))
 
 	if not unlocked:
 		card.text = "[%s] %s\nKİLİTLİ — Seviye %d\nMaliyet: %s" % [code, b_name, unlock_lvl, cost_txt]
@@ -337,7 +402,7 @@ func _add_building_menu_card(key: String, data: Dictionary, current_lvl: int) ->
 			_start_placing(key)
 		)
 
-	card.add_theme_font_size_override("font_size", 20)
+	card.add_theme_font_size_override("font_size", 19)
 	build_menu_grid.add_child(card)
 
 # =============================================================================
@@ -434,7 +499,6 @@ func _handle_road_tap(screen_pos: Vector2) -> void:
 		status_label.text = "[YOL] A seçildi %s — şimdi B noktasına dokun" % str(grid)
 		return
 
-	# B noktası seçildi → Ana yol ağına bağlı mı kontrol et (A veya B bağlı olmalı)
 	var a_connected: bool = map_system.is_touching_road_or_hq(road_first_point)
 	var b_connected: bool = map_system.is_touching_road_or_hq(grid)
 	if not a_connected and not b_connected:
@@ -455,14 +519,12 @@ func _handle_road_tap(screen_pos: Vector2) -> void:
 		if _lay_road_tile(tile):
 			laid += 1
 
-	# Yol döşendi → A noktasını sıfırla ama yol modunu AÇIK bırak (yeni A→B için)
 	road_first_point = Vector2i(-1, -1)
 	map_system.set_road_marker(Vector2i(-1, -1))
 	status_label.text = "[YOL] %d kare döşendi — yeni A noktası seç (çıkış: SEÇ/YOL)" % laid
 	get_viewport().gui_release_focus()
 
 func _lay_road_tile(grid: Vector2i) -> bool:
-	"""Tek bir tile'ı ROAD yapar. Bina, HQ veya doğal engel/maden yatağı üzerine yazmaz."""
 	var t = map_system.get_tile(grid)
 	if t in [MapSystem.TileType.BUILDING, MapSystem.TileType.HQ, MapSystem.TileType.WATER, MapSystem.TileType.FOREST, MapSystem.TileType.ROCK]:
 		return false
@@ -498,7 +560,6 @@ func _input(event: InputEvent) -> void:
 		touch_pos = event.position
 		is_tap = true
 	elif event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
-		# Android'de tek dokunuş hem ScreenTouch hem emüle MouseButton üretir; 250ms içindeyse atla
 		if Time.get_ticks_msec() - _last_touch_ms < 250:
 			return
 		touch_pos = event.position
@@ -594,6 +655,8 @@ func _select_building(b: Building) -> void:
 	info_panel.visible = true
 	if demolish_btn != null:
 		demolish_btn.visible = (b.owner_player == 0 and b.building_key != "hq")
+	if robot_order_box != null:
+		robot_order_box.visible = (b.owner_player == 0 and b.is_robot_factory and b.is_constructed)
 
 func _select_robot(r: Robot) -> void:
 	selected_robot = r
@@ -601,6 +664,8 @@ func _select_robot(r: Robot) -> void:
 	info_panel.visible = true
 	if demolish_btn != null:
 		demolish_btn.visible = false
+	if robot_order_box != null:
+		robot_order_box.visible = false
 
 func _clear_selection() -> void:
 	selected_building = null
@@ -608,6 +673,8 @@ func _clear_selection() -> void:
 	info_panel.visible = false
 	if demolish_btn != null:
 		demolish_btn.visible = false
+	if robot_order_box != null:
+		robot_order_box.visible = false
 
 func _on_demolish_pressed() -> void:
 	if selected_building == null or not is_instance_valid(selected_building):
@@ -630,6 +697,13 @@ func _update_info_panel() -> void:
 			_clear_selection()
 			return
 		info_label.text = _format_building_info(selected_building)
+		if robot_order_box != null:
+			var show_orders: bool = (selected_building.owner_player == 0 and selected_building.is_robot_factory and selected_building.is_constructed)
+			robot_order_box.visible = show_orders
+			if show_orders:
+				for rtype in robot_order_count_labels:
+					var lbl: Label = robot_order_count_labels[rtype]
+					lbl.text = str(selected_building.get_robot_order(rtype))
 		if demolish_btn != null and demolish_btn.visible:
 			var pct: int = int(round(float(selected_building.building_data.get("destruction_return", 0.33)) * 100.0))
 			if not selected_building.is_constructed and not selected_building.construction_started:
@@ -646,20 +720,31 @@ func _format_building_info(b: Building) -> String:
 	lines.append("[Bina] %s" % b.building_data.get("name", b.building_key))
 	lines.append("HP: %.0f / %.0f" % [b.hp, b.max_hp])
 	lines.append("Durum: %s" % _building_status_text(b))
+
 	if not b.is_constructed and not b.all_materials_delivered():
 		lines.append("Malzeme: %s" % b.format_material_progress())
-	if b.produces != "":
-		lines.append("Üretim: %s" % b.produces)
-		if b.is_constructed:
-			lines.append("Çıkış bin: %d / %d dolu" % [b.count_output_filled(), b.max_output_slots])
-	elif b.max_input_slots > 0:
-		lines.append("Depo bin: %d / %d dolu" % [b.count_input_filled(), b.max_input_slots])
-	if not b.inputs_needed.is_empty():
-		lines.append("Girdi bin: %d / %d dolu" % [b.count_input_filled(), b.max_input_slots])
-		var needs: Array = []
-		for k in b.inputs_needed:
-			needs.append(k)
-		lines.append("Gereken: %s" % ", ".join(needs))
+
+	if b.building_key == "hq" and unit_manager != null:
+		var fleet = unit_manager.get_fleet_summary(b.owner_player)
+		lines.append("--- ROBOT FİLOSU ---")
+		for rtype in GameData.PRODUCIBLE_ROBOTS:
+			if rtype in fleet:
+				var rname = GameData.get_robot(rtype).get("name", rtype)
+				var info = fleet[rtype]
+				lines.append("%s: %d (boşta: %d)" % [rname, info["total"], info["idle"]])
+	elif b.is_robot_factory and b.is_constructed:
+		lines.append("Inbound: %s" % b.format_input_breakdown())
+		lines.append("Kuyrukta sipariş: %d" % b.get_total_robot_orders())
+	elif b.is_base_station and b.is_constructed:
+		lines.append("Depo: %d / %d (%s)" % [b.count_input_filled(), b.max_input_slots, b.format_input_breakdown()])
+	else:
+		if b.produces != "" and b.produces != "robot":
+			lines.append("Üretim: %s" % b.produces)
+			if b.is_constructed:
+				lines.append("Çıkış bin: %d / %d dolu" % [b.count_output_filled(), b.max_output_slots])
+		if not b.inputs_needed.is_empty():
+			lines.append("Inbound: %s" % b.format_input_breakdown())
+
 	var cost: Dictionary = b.building_data.get("cost", {})
 	if not cost.is_empty():
 		lines.append("Maliyet: %s" % GameData.format_cost(cost))
@@ -669,6 +754,7 @@ func _format_robot_info(r: Robot) -> String:
 	var lines: Array = []
 	var type_name = r.robot_data.get("name", r.robot_type)
 	lines.append("[Robot] %s" % type_name)
+	lines.append("Şarj: %d%%" % int(round(r.battery)))
 	if r.is_blocked:
 		lines.append("Durum: Yol yok, bekliyor")
 	else:
@@ -691,33 +777,48 @@ func _building_status_text(b: Building) -> String:
 
 	if b.building_key == "hq":
 		return "Ana Üs (Aktif)"
+	if b.is_charging_station:
+		return "Aktif (Hızlı robot şarjı)"
+	if b.is_base_station:
+		return "Aktif (Kaynak deposu)"
+	if b.is_robot_factory:
+		if b.get_total_robot_orders() <= 0:
+			return "Hazır (Aşağıdan sipariş ekle)"
+		if not b._has_inputs():
+			return "Microchip + Metal bekleniyor"
+		var pct: int = int(clamp(b.time_in_cycle_ms / max(b.production_cycle_ms, 1.0), 0.0, 1.0) * 100.0)
+		return "Robot üretiliyor (%d%%)" % pct
 	if b.is_mine:
 		if building_manager != null and not building_manager.is_connected_to_hq(b):
 			return "Yol bağlantısı yok"
 		if not b.has_nearby_deposit:
 			return "Yakında uygun maden yok (üretim durdu)"
 		if b.assigned_miner == null or not is_instance_valid(b.assigned_miner):
-			return "Madenci robot yolda / bekleniyor"
-		return "Aktif (Madenci çalışıyor)"
+			return "Boşta Drill Robot yok (Robot Factory ile üret!)"
+		return "Aktif (Drill Robot çalışıyor)"
 	return "Aktif"
 
 func _robot_state_text(state: int) -> String:
 	match state:
 		Robot.State.IDLE:                       return "Ana binada bekliyor"
 		Robot.State.RETURNING_TO_HQ:            return "Ana binaya dönüyor"
+		Robot.State.MOVING_TO_CHARGE:           return "Şarj istasyonuna gidiyor"
+		Robot.State.CHARGING:                   return "Şarj oluyor"
 		Robot.State.MOVING_TO_PICKUP:           return "Kaynağa gidiyor"
 		Robot.State.PICKING_UP:                 return "Kaynak alıyor"
 		Robot.State.MOVING_TO_DROPOFF:          return "Ana binaya/fabrikaya taşıyor"
 		Robot.State.DROPPING_OFF:               return "Teslim ediyor"
-		Robot.State.MOVING_TO_HQ_FOR_MATERIAL:  return "HQ'dan malzeme almaya gidiyor"
+		Robot.State.MOVING_TO_HQ_FOR_MATERIAL:  return "HQ'dan inşaat malzemesi almaya gidiyor"
 		Robot.State.MOVING_TO_DELIVER_MATERIAL: return "Şantiyeye malzeme taşıyor"
+		Robot.State.MOVING_TO_HQ_FOR_SUPPLY:    return "HQ'dan fabrika girdisi almaya gidiyor"
+		Robot.State.MOVING_TO_DELIVER_SUPPLY:   return "Fabrikaya hammadde taşıyor"
 		Robot.State.MOVING_TO_CONSTRUCT:        return "Şantiyeye gidiyor"
 		Robot.State.CONSTRUCTING:               return "İnşa ediyor"
-		Robot.State.MOVING_TO_MINE_BUILDING:    return "Maden binasına gidiyor"
+		Robot.State.MOVING_TO_MINE_BUILDING:    return "Maden istasyonuna gidiyor"
 		Robot.State.MOVING_TO_DEPOSIT:          return "Maden yatağına gidiyor"
 		Robot.State.MINING:                     return "Maden kazıyor"
-		Robot.State.RETURNING_TO_MINE_BUILDING: return "Madeni binaya götürüyor"
-		Robot.State.WAITING_IN_MINE:            return "Maden binasında bekliyor"
+		Robot.State.RETURNING_TO_MINE_BUILDING: return "Madeni istasyona götürüyor"
+		Robot.State.WAITING_IN_MINE:            return "Maden istasyonunda bekliyor"
 		_: return "?"
 
 # =============================================================================

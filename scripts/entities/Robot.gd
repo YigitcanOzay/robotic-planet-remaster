@@ -1,6 +1,6 @@
 # =============================================================================
 # Robot.gd — Robot temel sınıfı
-# Build / Mining / Transporter / HeavyTransporter / Scout ortak kodu
+# Build / Drill(Miner) / Transporter / HeavyTransporter / Scout + Pil/Şarj
 # =============================================================================
 
 class_name Robot
@@ -19,16 +19,28 @@ var speed: float           = 64.0
 var capacity: int          = 1
 var cargo: GameResource    = null
 
+# --- Pil / Şarj sistemi ---
+var battery: float               = 100.0
+const MAX_BATTERY: float         = 100.0
+const BATTERY_DRAIN_PER_SEC: float = 1.4
+const LOW_BATTERY_THRESHOLD: float = 25.0
+const CHARGE_RATE_STATION: float = 35.0
+const CHARGE_RATE_HQ: float      = 8.0
+
 # --- Görev state machine ---
 enum State {
 	IDLE,
 	RETURNING_TO_HQ,
+	MOVING_TO_CHARGE,
+	CHARGING,
 	MOVING_TO_PICKUP,
 	PICKING_UP,
 	MOVING_TO_DROPOFF,
 	DROPPING_OFF,
 	MOVING_TO_HQ_FOR_MATERIAL,
 	MOVING_TO_DELIVER_MATERIAL,
+	MOVING_TO_HQ_FOR_SUPPLY,
+	MOVING_TO_DELIVER_SUPPLY,
 	MOVING_TO_CONSTRUCT,
 	CONSTRUCTING,
 	MOVING_TO_MINE_BUILDING,
@@ -39,36 +51,41 @@ enum State {
 }
 var state: State = State.IDLE
 
-var target_building: Building    = null
-var target_bin_index: int        = -1
-var path: PackedVector2Array     = []
-var path_index: int              = 0
+var target_building: Building     = null
+var target_bin_index: int         = -1
+var path: PackedVector2Array      = []
+var path_index: int               = 0
 
 # Şantiye malzeme taşıma
-var material_site: Building      = null
-var material_res_type: String    = ""
-var is_construction_cargo: bool  = false
+var material_site: Building       = null
+var material_res_type: String     = ""
+var is_construction_cargo: bool   = false
 
-# Madenci (Mining) robot alanları
-var workplace_building: Building = null
+# HQ → Fabrika girdi tedariki
+var supply_factory: Building      = null
+var supply_res_type: String       = ""
+var _supply_reserved: bool        = false
+
+# Madenci (Drill) robot alanları
+var workplace_building: Building  = null
 var target_deposit_grid: Vector2i = Vector2i(-1, -1)
-var _mine_timer: float           = 0.0
-var _mine_wait_timer: float      = 0.0
-const MINE_DURATION: float       = 2.5
-const MINE_SEARCH_RADIUS: int    = 4
+var _mine_timer: float            = 0.0
+var _mine_wait_timer: float       = 0.0
+const MINE_DURATION: float        = 2.5
+const MINE_SEARCH_RADIUS: int     = 4
 
 # Yol bulunamadı durumu
-var is_blocked: bool             = false
-var _blocked_retry_timer: float  = 0.0
+var is_blocked: bool              = false
+var _blocked_retry_timer: float   = 0.0
 const BLOCKED_RETRY_INTERVAL: float = 2.0
 
-var map_system: MapSystem           = null
+var map_system: MapSystem             = null
 var building_manager: BuildingManager = null
 
 # İnşaat
-var construct_elapsed: float     = 0.0
+var construct_elapsed: float      = 0.0
 
-const TILE_SIZE: float           = 32.0
+const TILE_SIZE: float            = 32.0
 
 # =============================================================================
 func _ready() -> void:
@@ -78,14 +95,14 @@ func _ready() -> void:
 	queue_redraw()
 
 # =============================================================================
-# ÇİZİM (kod-sprite: türe göre renkli üçgen + taşınan kaynak)
+# ÇİZİM
 # =============================================================================
 
 func _draw() -> void:
 	var body_col := Color(0.85, 0.85, 0.90)  # transporter varsayılan
 	match robot_type:
 		"build":             body_col = Color(0.95, 0.78, 0.20)  # sarı
-		"miner":             body_col = Color(0.95, 0.50, 0.18)  # turuncu (madenci)
+		"miner":             body_col = Color(0.95, 0.50, 0.18)  # turuncu (drill)
 		"heavy_transporter": body_col = Color(0.55, 0.65, 0.95)  # mavi
 		"scout":             body_col = Color(0.40, 0.90, 0.50)  # yeşil
 
@@ -102,15 +119,47 @@ func _draw() -> void:
 		draw_rect(Rect2(-5, -14, 10, 10), col)
 		draw_rect(Rect2(-5, -14, 10, 10), Color.BLACK, false, 1.0)
 
+	# Pil göstergesi (şarj <%65 iken veya şarj olurken göster)
+	if battery < 65.0 or state == State.CHARGING:
+		var ratio: float = clamp(battery / MAX_BATTERY, 0.0, 1.0)
+		var bcol := Color(0.95, 0.25, 0.20)
+		if state == State.CHARGING:
+			bcol = Color(0.25, 0.92, 0.75)
+		elif ratio > 0.30:
+			bcol = Color(0.95, 0.80, 0.20)
+		draw_rect(Rect2(-7, 8, 14, 3), Color(0.12, 0.12, 0.14))
+		draw_rect(Rect2(-7, 8, 14.0 * ratio, 3), bcol)
+
 # =============================================================================
-# GÜNCELLEME (UnitManager tarafından ölçeklenmiş delta ile çağrılır)
+# GÜNCELLEME
 # =============================================================================
 
 func update(delta: float) -> void:
 	if delta <= 0.0:
 		return
 
-	# Madenci robotun çalıştığı maden binası yıkıldıysa hemen HQ'ya dön
+	# Aktif çalışırken pil tüket (boşta HQ'da veya şarj olurken tüketmez)
+	if state in [
+		State.RETURNING_TO_HQ, State.MOVING_TO_CHARGE,
+		State.MOVING_TO_PICKUP, State.MOVING_TO_DROPOFF,
+		State.MOVING_TO_HQ_FOR_MATERIAL, State.MOVING_TO_DELIVER_MATERIAL,
+		State.MOVING_TO_HQ_FOR_SUPPLY, State.MOVING_TO_DELIVER_SUPPLY,
+		State.MOVING_TO_CONSTRUCT, State.CONSTRUCTING,
+		State.MOVING_TO_MINE_BUILDING, State.MOVING_TO_DEPOSIT,
+		State.MINING, State.RETURNING_TO_MINE_BUILDING
+	]:
+		battery = max(0.0, battery - BATTERY_DRAIN_PER_SEC * delta)
+		if battery < 65.0:
+			queue_redraw()
+	elif state == State.IDLE and battery < MAX_BATTERY:
+		# HQ'da boşta beklerken yavaşça şarj olur
+		if building_manager != null:
+			var hq = building_manager.get_hq_for_player(owner_player)
+			if hq != null and is_at_hq(hq):
+				battery = min(MAX_BATTERY, battery + CHARGE_RATE_HQ * delta)
+				queue_redraw()
+
+	# Drill robotun maden binası yıkıldıysa hemen serbest bırakıp HQ'ya dön
 	if robot_type == "miner" and state in [
 		State.MOVING_TO_MINE_BUILDING, State.MOVING_TO_DEPOSIT,
 		State.MINING, State.RETURNING_TO_MINE_BUILDING, State.WAITING_IN_MINE
@@ -129,34 +178,42 @@ func update(delta: float) -> void:
 			else:
 				_move_along_path(delta)
 
+		State.MOVING_TO_CHARGE:
+			if target_building == null or not is_instance_valid(target_building):
+				_cancel_and_return_hq()
+				return
+			if is_blocked:
+				_cancel_and_return_hq()
+				return
+			_move_along_path(delta)
+
+		State.CHARGING:
+			_do_charging(delta)
+
 		State.MOVING_TO_PICKUP, State.MOVING_TO_DROPOFF, State.MOVING_TO_CONSTRUCT:
 			if target_building == null or not is_instance_valid(target_building):
 				_cancel_and_return_hq()
 				return
 			if is_blocked:
-				# İnşaat veya alım hedefi erişilemezse sonsuza dek kilitlenme → serbest bırak
 				_cancel_and_return_hq()
 				return
 			_move_along_path(delta)
 
-		State.MOVING_TO_HQ_FOR_MATERIAL:
+		State.MOVING_TO_HQ_FOR_MATERIAL, State.MOVING_TO_DELIVER_MATERIAL:
 			if material_site == null or not is_instance_valid(material_site) or material_site.is_constructed:
 				_cancel_material_task()
 				return
-			if target_building == null or not is_instance_valid(target_building):
-				_cancel_material_task()
-				return
-			if is_blocked:
+			if target_building == null or not is_instance_valid(target_building) or is_blocked:
 				_cancel_material_task()
 				return
 			_move_along_path(delta)
 
-		State.MOVING_TO_DELIVER_MATERIAL:
-			if material_site == null or not is_instance_valid(material_site) or material_site.is_constructed:
-				_cancel_material_task()
+		State.MOVING_TO_HQ_FOR_SUPPLY, State.MOVING_TO_DELIVER_SUPPLY:
+			if supply_factory == null or not is_instance_valid(supply_factory):
+				_cancel_supply_task()
 				return
-			if is_blocked:
-				_cancel_material_task()
+			if target_building == null or not is_instance_valid(target_building) or is_blocked:
+				_cancel_supply_task()
 				return
 			_move_along_path(delta)
 
@@ -207,6 +264,9 @@ func _move_along_path(delta: float) -> void:
 	var speed_mult := 1.0
 	if map_system != null:
 		speed_mult = map_system.get_speed_multiplier(map_system.world_to_grid(global_position))
+	# Pil tamamen bittiyse robot yavaşlar (tamamen kilitlenmesin, şarj istasyonuna ulaşabilsin)
+	if battery <= 1.0:
+		speed_mult *= 0.45
 	var step: float = speed * speed_mult * delta
 	if dist <= max(step, 2.0):
 		global_position = target
@@ -221,6 +281,9 @@ func _on_arrived() -> void:
 	match state:
 		State.RETURNING_TO_HQ:
 			_on_arrived_at_hq()
+		State.MOVING_TO_CHARGE:
+			state = State.CHARGING
+			queue_redraw()
 		State.MOVING_TO_PICKUP:
 			state = State.PICKING_UP
 		State.MOVING_TO_DROPOFF:
@@ -231,6 +294,10 @@ func _on_arrived() -> void:
 			_pickup_material_at_hq()
 		State.MOVING_TO_DELIVER_MATERIAL:
 			_deliver_material_to_site()
+		State.MOVING_TO_HQ_FOR_SUPPLY:
+			_pickup_supply_at_hq()
+		State.MOVING_TO_DELIVER_SUPPLY:
+			_deliver_supply_to_factory()
 		State.MOVING_TO_MINE_BUILDING:
 			_start_next_mine_cycle()
 		State.MOVING_TO_DEPOSIT:
@@ -238,6 +305,40 @@ func _on_arrived() -> void:
 			state = State.MINING
 		State.RETURNING_TO_MINE_BUILDING:
 			_deposit_mined_ore()
+
+# =============================================================================
+# ŞARJ SİSTEMİ
+# =============================================================================
+
+func needs_charging() -> bool:
+	return battery <= LOW_BATTERY_THRESHOLD
+
+func assign_charge_task(station: Building) -> bool:
+	if station == null or not is_instance_valid(station):
+		return false
+	if not move_to_via_roads(station.global_position):
+		return false
+	target_building = station
+	state = State.MOVING_TO_CHARGE
+	return true
+
+func _do_charging(delta: float) -> void:
+	var rate: float = CHARGE_RATE_STATION
+	if target_building != null and is_instance_valid(target_building):
+		if target_building.building_key == "hq":
+			rate = CHARGE_RATE_HQ
+	battery = min(MAX_BATTERY, battery + rate * delta)
+	queue_redraw()
+	if battery >= MAX_BATTERY:
+		target_building = null
+		# Drill robotun atanmış madeni hâlâ varsa işine geri dönsün!
+		if robot_type == "miner" and workplace_building != null and is_instance_valid(workplace_building):
+			if move_to_via_roads(workplace_building.global_position):
+				target_building = workplace_building
+				state = State.MOVING_TO_MINE_BUILDING
+				return
+		state = State.IDLE
+		emit_signal("task_completed", self)
 
 # =============================================================================
 # YOL BULMA
@@ -266,8 +367,6 @@ func move_to(world_pos: Vector2) -> bool:
 	return true
 
 func move_to_via_roads(world_pos: Vector2) -> bool:
-	"""Normal yol A*'ı dener; robot yol dışındaysa (örn. maden yatağından dönüyorsa)
-	önce en yakın yol karesine çıkıp oradan yollarla hedefe ulaşır."""
 	if move_to(world_pos):
 		return true
 	if map_system == null:
@@ -293,7 +392,6 @@ func move_to_via_roads(world_pos: Vector2) -> bool:
 	return true
 
 func move_direct_to(world_pos: Vector2) -> void:
-	"""Maden binası ile yakındaki doğal maden yatağı arasındaki kısa yürüyüş için."""
 	is_blocked = false
 	path       = PackedVector2Array([world_pos])
 	path_index = 0
@@ -320,7 +418,6 @@ func return_to_hq(hq: Building) -> void:
 	move_to_via_roads(hq.global_position)
 
 func _on_arrived_at_hq() -> void:
-	# Eğer kucağında normal kaynakla HQ'ya döndüyse HQ stoğuna teslim et
 	if cargo != null and is_instance_valid(cargo):
 		if is_construction_cargo:
 			cargo.queue_free()
@@ -337,6 +434,11 @@ func _reset_to_idle() -> void:
 	if target_building != null and is_instance_valid(target_building):
 		if target_building.assigned_worker == self:
 			target_building.assigned_worker = null
+	if _supply_reserved and supply_factory != null and is_instance_valid(supply_factory):
+		supply_factory.release_inbound(supply_res_type)
+	_supply_reserved  = false
+	supply_factory    = null
+	supply_res_type   = ""
 	target_building   = null
 	target_bin_index  = -1
 	material_site     = null
@@ -356,7 +458,7 @@ func _cancel_and_return_hq() -> void:
 			return_to_hq(hq)
 
 # =============================================================================
-# GÖREV ATAMALARI (Taşıma / Şantiye Malzemesi / İnşaat)
+# TAŞIMA / ŞANTİYE MALZEMESİ / FABRİKA TEDARİKİ / İNŞAAT
 # =============================================================================
 
 func assign_pickup_task(from_building: Building, bin_index: int) -> bool:
@@ -378,7 +480,6 @@ func assign_delivery_task(to_building: Building) -> bool:
 	return true
 
 func assign_material_delivery_task(hq: Building, site: Building, res_type: String) -> bool:
-	"""Transporter robotu HQ'dan inşaat malzemesi alıp şantiyeye taşımak üzere görevlendirir."""
 	if not site.reserve_material_dispatch(res_type):
 		return false
 	material_site     = site
@@ -440,8 +541,76 @@ func _cancel_material_task() -> void:
 	_cancel_and_return_hq()
 	queue_redraw()
 
+# --- HQ/Depo → Fabrika Girdi Tedariki ---
+
+func assign_factory_supply_task(hq: Building, factory: Building, res_type: String) -> bool:
+	factory.reserve_inbound(res_type)
+	supply_factory   = factory
+	supply_res_type  = res_type
+	_supply_reserved = true
+	target_building  = hq
+	if is_at_hq(hq):
+		_pickup_supply_at_hq()
+		return true
+	if not move_to_via_roads(hq.global_position):
+		factory.release_inbound(res_type)
+		_supply_reserved = false
+		supply_factory   = null
+		supply_res_type  = ""
+		target_building  = null
+		return false
+	state = State.MOVING_TO_HQ_FOR_SUPPLY
+	return true
+
+func _pickup_supply_at_hq() -> void:
+	if supply_factory == null or not is_instance_valid(supply_factory) or building_manager == null:
+		_cancel_supply_task()
+		return
+	if not building_manager.withdraw_one_from_hq_or_base(owner_player, supply_res_type):
+		_cancel_supply_task()
+		return
+	var res = GameResource.new()
+	res.resource_type = supply_res_type
+	add_child(res)
+	res.visible = false
+	cargo = res
+	is_construction_cargo = false
+	queue_redraw()
+
+	target_building = supply_factory
+	if not move_to(supply_factory.global_position):
+		_cancel_supply_task()
+		return
+	state = State.MOVING_TO_DELIVER_SUPPLY
+
+func _deliver_supply_to_factory() -> void:
+	if _supply_reserved and supply_factory != null and is_instance_valid(supply_factory):
+		supply_factory.release_inbound(supply_res_type)
+	_supply_reserved = false
+
+	if supply_factory != null and is_instance_valid(supply_factory) and cargo != null and is_instance_valid(cargo):
+		var slot = supply_factory.add_to_input_bin(cargo)
+		if slot != -1:
+			emit_signal("resource_delivered", self, cargo, supply_factory)
+			cargo = null
+	supply_factory  = null
+	supply_res_type = ""
+	target_building = null
+	state           = State.IDLE
+	queue_redraw()
+	emit_signal("task_completed", self)
+
+func _cancel_supply_task() -> void:
+	if _supply_reserved and supply_factory != null and is_instance_valid(supply_factory):
+		supply_factory.release_inbound(supply_res_type)
+	_supply_reserved = false
+	supply_factory   = null
+	supply_res_type  = ""
+	# Kargo zaten HQ'dan çekildiyse HQ'ya geri götürülüp teslim edilir (kayıp yok)
+	_cancel_and_return_hq()
+	queue_redraw()
+
 func assign_construct_task(building: Building) -> bool:
-	"""Build robotuna inşaat görevi ata."""
 	if not move_to_via_roads(building.global_position):
 		return false
 	target_building          = building
@@ -479,7 +648,6 @@ func _do_dropoff() -> void:
 		_cancel_and_return_hq()
 		return
 
-	# Hedef HQ ise doğrudan HQ stoğuna teslim et
 	if target_building.building_key == "hq":
 		var delivered_res = cargo
 		var dest_b = target_building
@@ -531,11 +699,10 @@ func _finish_construct() -> void:
 	emit_signal("task_completed", self)
 
 # =============================================================================
-# MADENCİ (MINING) ROBOT DÖNGÜSÜ
+# DRILL (MADENCİ) ROBOT DÖNGÜSÜ
 # =============================================================================
 
 func assign_mine_building(mine: Building) -> bool:
-	"""HQ'dan çıkıp yollarla çalışacağı maden binasına gider."""
 	if not move_to_via_roads(mine.global_position):
 		return false
 	workplace_building  = mine
@@ -548,6 +715,17 @@ func _start_next_mine_cycle() -> void:
 	if workplace_building == null or not is_instance_valid(workplace_building):
 		_abort_miner_to_hq()
 		return
+
+	# Pil kritikse önce şarj istasyonuna (veya HQ'ya) uğra, sonra madenine dön
+	if needs_charging() and building_manager != null and map_system != null:
+		var from_grid = map_system.world_to_grid(global_position)
+		var charger = building_manager.get_nearest_charging_station(global_position, owner_player, from_grid)
+		if charger != null and assign_charge_task(charger):
+			return
+		var hq = building_manager.get_hq_for_player(owner_player)
+		if hq != null and assign_charge_task(hq):
+			return
+
 	if map_system == null:
 		state = State.WAITING_IN_MINE
 		return
@@ -604,7 +782,6 @@ func _deposit_mined_ore() -> void:
 			cargo = null
 			queue_redraw()
 		else:
-			# Depo doluysa bekleyip sonra tekrar dene
 			_mine_wait_timer = 0.0
 			state = State.WAITING_IN_MINE
 			return
