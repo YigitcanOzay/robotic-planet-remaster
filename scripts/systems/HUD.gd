@@ -788,6 +788,7 @@ func _format_building_info(b: Building) -> String:
 			if b.is_constructed:
 				lines.append("Çıkış bin: %d / %d dolu" % [b.count_output_filled(), b.max_output_slots])
 		if not b.inputs_needed.is_empty():
+			lines.append("Reçete: %s" % b.format_recipe())
 			lines.append("Inbound: %s" % b.format_input_breakdown())
 
 	var cost: Dictionary = b.building_data.get("cost", {})
@@ -843,6 +844,16 @@ func _building_status_text(b: Building) -> String:
 		if b.assigned_miner == null or not is_instance_valid(b.assigned_miner):
 			return "Boşta Drill Robot yok (Robot Factory ile üret!)"
 		return "Aktif (Drill Robot çalışıyor)"
+	if not b.inputs_needed.is_empty():
+		if not b._has_inputs():
+			var missing_in: Array = []
+			for rtype in b.inputs_needed:
+				if b.count_input_of_type(rtype) < int(b.inputs_needed[rtype]):
+					missing_in.append(GameData.RESOURCES.get(rtype, {}).get("code", rtype))
+			return "Girdi bekleniyor: %s" % ", ".join(missing_in)
+		if b.count_output_filled() >= b.max_output_slots:
+			return "Çıkış dolu (Taşıyıcı bekleniyor)"
+		return "Üretiyor"
 	return "Aktif"
 
 func _robot_state_text(state: int) -> String:

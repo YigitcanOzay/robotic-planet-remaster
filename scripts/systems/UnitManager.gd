@@ -237,8 +237,10 @@ func _assign_factory_supply(r: Robot) -> bool:
 
 		var age: int = _supply_seq - int(_last_supply_seq.get(fac.get_instance_id(), 0))
 		var score: float = float(age) * 30.0
-		# Metal Factory / Fuel Station / Microchip Factory / Robot Factory hepsi sırayla beslenir
-		if fac.building_key in ["fuel_station", "metal_factory"]:
+		var metal_stock: int = int(avail.get("metal", 0))
+		if fac.building_key == "metal_factory" and metal_stock < 12:
+			score += 55.0
+		elif fac.building_key in ["fuel_station", "metal_factory"]:
 			score += 15.0
 		if score > best_score:
 			best_score = score
@@ -324,14 +326,20 @@ func _assign_delivery(r: Robot) -> bool:
 
 	# 1) Önce bu kaynağı girdi olarak bekleyen ulaşılabilir bir Fabrika (en az dolu olanı seç)
 	var factories = building_manager.get_buildings_needing_input(ctype)
+	var avail_now = building_manager.get_available_resources(r.owner_player)
+	var low_metal: bool = int(avail_now.get("metal", 0)) < 12
 	var best_factory: Building = null
 	var best_need: int = 999999
 	for b in factories:
 		if b.owner_player != r.owner_player: continue
 		if not map_system.has_road_path(r_grid, b.grid_position): continue
 		var cur_have: int = b.count_input_of_type(ctype) + int(b.inbound_reserved.get(ctype, 0))
-		if cur_have < best_need:
-			best_need = cur_have
+		# Metal azsa Iron teslimatında Metal Factory'ye öncelik ver
+		var effective_need: int = cur_have
+		if low_metal and b.building_key == "metal_factory":
+			effective_need -= 3
+		if effective_need < best_need:
+			best_need = effective_need
 			best_factory = b
 	if best_factory != null:
 		return r.assign_delivery_task(best_factory)

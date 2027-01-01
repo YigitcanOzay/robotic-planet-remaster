@@ -6,7 +6,7 @@
 class_name GameData
 extends Node
 
-const VERSION: String = "0.8.5"
+const VERSION: String = "0.8.6"
 
 # --- KAYNAKLAR (13 TÜR: 12 temel + Microchip) ---
 
@@ -226,7 +226,7 @@ const FACTORIES: Dictionary = {
 	},
 	"metal_factory": {
 		"code":"M", "name":"Metal Factory", "hp":6,
-		"produces":"metal", "inputs":{"iron":1, "fuel":1},
+		"produces":"metal", "inputs":{"iron":1},
 		"output_slots":4, "input_slots":8,
 		"production_cycle_ms":3000,
 		"cost":{"stone":5, "metal":4, "iron":2},

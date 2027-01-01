@@ -293,6 +293,23 @@ func get_per_input_cap() -> int:
 		return max_input_slots
 	return max(1, int(max_input_slots / inputs_needed.size()))
 
+func get_effective_input_cap() -> int:
+	"""Robot Factory yalnızca aktif sipariş sayısı kadar girdi çeker (boşta HQ Metal'ini tüketmez)."""
+	var cap: int = get_per_input_cap()
+	if is_robot_factory:
+		return min(cap, get_total_robot_orders())
+	return cap
+
+func format_recipe() -> String:
+	if inputs_needed.is_empty():
+		return ""
+	var in_parts: Array = []
+	for res_type in inputs_needed:
+		var code = GameData.RESOURCES.get(res_type, {}).get("code", res_type)
+		in_parts.append("%d%s" % [int(inputs_needed[res_type]), code])
+	var out_str: String = "Robot" if is_robot_factory else GameData.RESOURCES.get(produces, {}).get("code", produces)
+	return "%s -> 1%s" % [" + ".join(in_parts), out_str]
+
 func reserve_inbound(res_type: String) -> void:
 	inbound_reserved[res_type] = int(inbound_reserved.get(res_type, 0)) + 1
 
@@ -302,10 +319,12 @@ func release_inbound(res_type: String) -> void:
 		inbound_reserved[res_type] = cur - 1
 
 func get_needed_inbound_resource(available_pool: Dictionary) -> String:
-	"""Fabrikanın en az dolmuş girdi türünü dengeli seçer (örn. 4 Microchip + 4 Metal)."""
+	"""Fabrikanın en az dolmuş girdi türünü dengeli seçer (Robot Factory sipariş yoksa 0 çeker)."""
 	if inputs_needed.is_empty() or not is_constructed:
 		return ""
-	var cap: int = get_per_input_cap()
+	var cap: int = get_effective_input_cap()
+	if cap <= 0:
+		return ""
 	var best_type: String = ""
 	var best_count: int = 999999
 	for res_type in inputs_needed:
@@ -529,8 +548,11 @@ func has_input_space(res_type: String) -> bool:
 	if is_base_station or inputs_needed.is_empty():
 		return true
 	if res_type != "" and res_type in inputs_needed:
+		var cap: int = get_effective_input_cap()
+		if cap <= 0:
+			return false
 		var total_have: int = count_input_of_type(res_type) + int(inbound_reserved.get(res_type, 0))
-		return total_have < get_per_input_cap()
+		return total_have < cap
 	return true
 
 # =============================================================================
